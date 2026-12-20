@@ -113,6 +113,7 @@ function SettingsInner() {
       vat_period: str(c.vat_period, "monthly"),
       currency: str(c.currency, "EUR"),
       vat_branch_number: str(c.vat_branch_number),
+      oss_enabled: str(c.oss_enabled, "0"),
       fiscal_year_start_month: str(c.fiscal_year_start_month, "1"),
     });
     setSaftForm({
@@ -207,6 +208,7 @@ function SettingsInner() {
         vat_period: companyForm.vat_period,
         currency: companyForm.currency,
         vat_branch_number: companyForm.vat_branch_number,
+        oss_enabled: companyForm.oss_enabled === "1",
         fiscal_year_start_month: Number(companyForm.fiscal_year_start_month) || 1,
         settings: JSON.stringify(settingsObj),
       });

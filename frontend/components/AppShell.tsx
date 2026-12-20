@@ -66,6 +66,7 @@ const NAV_ITEMS = [
   { href: "/audit", key: "nav.audit" },
   { href: "/vat", key: "nav.vat" },
   { href: "/margin", key: "nav.margin" },
+  { href: "/oss", key: "nav.oss" },
   { href: "/dividends", key: "nav.dividends" },
   { href: "/exchange-rates", key: "nav.exchange_rates" },
   { href: "/fx", key: "nav.fx" },

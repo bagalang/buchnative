@@ -237,6 +237,22 @@ fn act_invoices_update(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
         vec_push(cols, "margin_export")
         vec_push(vals, int_to_str(meu.num))
     }
+    let iou = jreq_i64(b.doc, b.root, "is_oss")
+    if iou.present == 1 {
+        if iou.ok == 0 {
+            return act_422_field(dbu, "is_oss", iou)
+        }
+        vec_push(cols, "is_oss")
+        vec_push(vals, int_to_str(iou.num))
+    }
+    let ocu = jreq_str(b.doc, b.root, "oss_country")
+    if ocu.present == 1 {
+        if ocu.ok == 0 {
+            return act_422_field(dbu, "oss_country", ocu)
+        }
+        vec_push(cols, "oss_country")
+        vec_push(vals, ocu.val)
+    }
     let lines_node = json_get(b.doc, b.root, "lines")
     let mut has_lines: i64 = 0
     if lines_node >= 0 && json_tag(b.doc, lines_node) == 5 {

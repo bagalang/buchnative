@@ -147,6 +147,12 @@ export function SettingsCompanyTab({
             <SettingsField label={t("companies.fiscal_year_start_month")}>
               <input className="input" type="number" min={1} max={12} value={companyForm.fiscal_year_start_month ?? "1"} onChange={(e) => setC("fiscal_year_start_month", e.target.value)} />
             </SettingsField>
+            <SettingsField label={t("companies.oss_enabled")}>
+              <select className="select" value={companyForm.oss_enabled ?? "0"} onChange={(e) => setC("oss_enabled", e.target.value)}>
+                <option value="1">{t("common.yes")}</option>
+                <option value="0">{t("common.no")}</option>
+              </select>
+            </SettingsField>
           </div>
 
           <h3 className="section-title" style={{ marginTop: 22 }}>

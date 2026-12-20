@@ -313,6 +313,14 @@ fn act_companies_update(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
         vec_push(cols, "inventory_valuation_method")
         vec_push(vals, inventory_valuation_method.val)
     }
+    let ose = jreq_bool(b.doc, b.root, "oss_enabled")
+    if ose.present == 1 {
+        if ose.ok == 0 {
+            return act_422_field(db, "oss_enabled", ose)
+        }
+        vec_push(cols, "oss_enabled")
+        vec_push(vals, int_to_str(ose.num))
+    }
     let fysm = jreq_i64(b.doc, b.root, "fiscal_year_start_month")
     if fysm.present == 1 {
         if fysm.ok == 0 {

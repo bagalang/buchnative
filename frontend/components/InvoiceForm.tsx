@@ -62,6 +62,9 @@ export function InvoiceForm({ mode, invoiceId }: Props) {
   const [vatExemption, setVatExemption] = useState("");
   const [isMargin, setIsMargin] = useState(false);
   const [marginExport, setMarginExport] = useState(false);
+  const [isOss, setOss] = useState(false);
+  const [ossCountry, setOssCountry] = useState("");
+  const [ossEnabled, setOssEnabled] = useState(false);
   const [originalInvoiceId, setOriginalInvoiceId] = useState("");
   const [pricesIncludeVat, setPricesIncludeVat] = useState(false);
 
@@ -91,6 +94,10 @@ export function InvoiceForm({ mode, invoiceId }: Props) {
     name: string;
     iban: string;
   }
+
+  useEffect(() => {
+    api.get<{ oss_enabled?: number }>("/v1/active-company").then((c) => setOssEnabled(Number(c.oss_enabled || 0) === 1)).catch(() => setOssEnabled(false));
+  }, []);
 
   const loadLookups = useCallback(async () => {
     try {
@@ -188,6 +195,8 @@ export function InvoiceForm({ mode, invoiceId }: Props) {
         setVatExemption(inv.vat_exemption_reason || "");
         setIsMargin(Number(inv.is_margin || 0) === 1);
         setMarginExport(Number(inv.margin_export || 0) === 1);
+        setOss(Number(inv.is_oss || 0) === 1);
+        setOssCountry(inv.oss_country || "");
         setOriginalInvoiceId(
           inv.original_invoice_id ? String(inv.original_invoice_id) : ""
         );
@@ -375,6 +384,8 @@ export function InvoiceForm({ mode, invoiceId }: Props) {
         location_id: Number(locationId) || 0,
         is_margin: isMargin ? 1 : 0,
         margin_export: marginExport ? 1 : 0,
+        is_oss: isOss ? 1 : 0,
+        oss_country: isOss ? ossCountry : "",
         lines: payloadLines,
       };
       if (mode === "edit" && invoiceId) {
@@ -429,6 +440,11 @@ export function InvoiceForm({ mode, invoiceId }: Props) {
         setIsMargin={setIsMargin}
         marginExport={marginExport}
         setMarginExport={setMarginExport}
+        isOss={isOss}
+        setOss={setOss}
+        ossCountry={ossCountry}
+        setOssCountry={setOssCountry}
+        ossEnabled={ossEnabled}
       />
       <InvoiceFormLines
         t={t}

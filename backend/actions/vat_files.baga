@@ -61,7 +61,7 @@ fn vat_pro_line(vat: str, period: str, branch: str, row: i64, ln: VatLine) -> by
     b = nap_cat(b, nap_amt(ln.s_vod))
     b = nap_cat(b, nap_amt(ln.s_art))
     b = nap_cat(b, nap_amt(ln.s_svc))
-    b = nap_cat(b, nap_amt(ln.s_69))
+    b = nap_cat(b, nap_amt(vat_dadd(ln.s_69, ln.s_oss)))
     b = nap_cat(b, nap_amt(ln.s_ex))
     b = nap_cat(b, nap_amt(ln.s_tri))
     b = nap_cat(b, nap_sym(ln.delivery, 2))

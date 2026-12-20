@@ -1,0 +1,66 @@
+// routes_oss.baga — OSS режим в Съюза: отчети, месечно деклариране (вид 81),
+// тримесечна справка (чл.159) и ДДС ставки по държави.
+
+import "actions/oss_actions.baga"
+import "actions/oss_month.baga"
+import "actions/oss_quarter.baga"
+import "actions/oss_rates.baga"
+import "routes_rid.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/respond.baga"
+import "ormbaga/orm.baga"
+
+struct OssDispatch {
+    handled: i64,
+    out: FmrOut
+}
+
+fn fmr_register_oss(app_in: FmrApp) -> FmrApp {
+    let mut app = app_in
+    app = fmr_route_meta(app, "GET", "/v1/oss/reports", RID_OSS_REPORTS_INDEX(), "", "oss", 0, "", "OssReportList", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/oss/reports", RID_OSS_REPORTS_CREATE(), "", "oss", 0, "OssReportCreate", "OssReport", "201", "")
+    app = fmr_route_meta(app, "GET", "/v1/oss/reports/{id}", RID_OSS_REPORT_SHOW(), "", "oss", 0, "", "OssReport", "200", "")
+    app = fmr_route_meta(app, "PATCH", "/v1/oss/reports/{id}", RID_OSS_REPORT_UPDATE(), "", "oss", 0, "OssReportUpdate", "OssReport", "200", "")
+    app = fmr_route_meta(app, "DELETE", "/v1/oss/reports/{id}", RID_OSS_REPORT_DELETE(), "", "oss", 0, "", "-", "204", "")
+    app = fmr_route_meta(app, "GET", "/v1/oss/reports/{id}/preview", RID_OSS_REPORT_PREVIEW(), "", "oss", 0, "", "OssPreview", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/oss/reports/{id}/confirm", RID_OSS_REPORT_CONFIRM(), "", "oss", 0, "", "OssReport", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/oss/reports/{id}/unpost", RID_OSS_REPORT_UNPOST(), "", "oss", 0, "", "OssReport", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/oss/month/{month}", RID_OSS_MONTH(), "", "oss", 0, "", "OssMonth", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/oss/month/{month}/declare", RID_OSS_MONTH_DECLARE(), "", "oss", 0, "", "Invoice", "200", "")
+    app = fmr_route_meta(app, "DELETE", "/v1/oss/month/{month}/declare", RID_OSS_MONTH_UNDECLARE(), "", "oss", 0, "", "-", "204", "")
+    app = fmr_route_meta(app, "GET", "/v1/oss/quarter/{year}/{quarter}", RID_OSS_QUARTER(), "", "oss", 0, "", "OssQuarter", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/oss/quarter/{year}/{quarter}/freeze", RID_OSS_QUARTER_FREEZE(), "", "oss", 0, "", "OssQuarter", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/oss/quarter/{year}/{quarter}/submit", RID_OSS_QUARTER_SUBMIT(), "", "oss", 0, "OssSubmit", "OssQuarter", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/oss/quarter/{year}/{quarter}/unsubmit", RID_OSS_QUARTER_UNSUBMIT(), "", "oss", 0, "", "OssQuarter", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/oss/quarter/{year}/{quarter}/register", RID_OSS_QUARTER_REGISTER(), "", "oss", 0, "", "OssRegister", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/oss/rates", RID_OSS_RATES(), "", "oss", 0, "", "OssRateList", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/oss/rates", RID_OSS_RATE_CREATE(), "", "oss", 0, "OssRateCreate", "OssRate", "201", "")
+    app = fmr_route_meta(app, "POST", "/v1/oss/rates/{id}/copy", RID_OSS_RATE_COPY(), "", "oss", 0, "OssRateCopy", "OssRate", "201", "")
+    app = fmr_route_meta(app, "DELETE", "/v1/oss/rates/{id}", RID_OSS_RATE_DELETE(), "", "oss", 0, "", "-", "204", "")
+    return app
+}
+
+fn fmr_dispatch_oss(id: i64, ctx: FmrCtx, db: OrmDb) -> OssDispatch !IO !Net !Random !Time {
+    if id == RID_OSS_REPORTS_INDEX() { return OssDispatch { handled: 1, out: act_oss_reports_index(ctx, db)? } }
+    if id == RID_OSS_REPORTS_CREATE() { return OssDispatch { handled: 1, out: act_oss_report_create(ctx, db)? } }
+    if id == RID_OSS_REPORT_SHOW() { return OssDispatch { handled: 1, out: act_oss_report_show(ctx, db)? } }
+    if id == RID_OSS_REPORT_UPDATE() { return OssDispatch { handled: 1, out: act_oss_report_update(ctx, db)? } }
+    if id == RID_OSS_REPORT_DELETE() { return OssDispatch { handled: 1, out: act_oss_report_delete(ctx, db)? } }
+    if id == RID_OSS_REPORT_PREVIEW() { return OssDispatch { handled: 1, out: act_oss_report_preview(ctx, db)? } }
+    if id == RID_OSS_REPORT_CONFIRM() { return OssDispatch { handled: 1, out: act_oss_report_confirm(ctx, db)? } }
+    if id == RID_OSS_REPORT_UNPOST() { return OssDispatch { handled: 1, out: act_oss_report_unpost(ctx, db)? } }
+    if id == RID_OSS_MONTH() { return OssDispatch { handled: 1, out: act_oss_month_info(ctx, db)? } }
+    if id == RID_OSS_MONTH_DECLARE() { return OssDispatch { handled: 1, out: act_oss_month_declare(ctx, db)? } }
+    if id == RID_OSS_MONTH_UNDECLARE() { return OssDispatch { handled: 1, out: act_oss_month_undeclare(ctx, db)? } }
+    if id == RID_OSS_QUARTER() { return OssDispatch { handled: 1, out: act_oss_quarter(ctx, db)? } }
+    if id == RID_OSS_QUARTER_FREEZE() { return OssDispatch { handled: 1, out: act_oss_quarter_freeze(ctx, db)? } }
+    if id == RID_OSS_QUARTER_SUBMIT() { return OssDispatch { handled: 1, out: act_oss_quarter_submit(ctx, db)? } }
+    if id == RID_OSS_QUARTER_UNSUBMIT() { return OssDispatch { handled: 1, out: act_oss_quarter_unsubmit(ctx, db)? } }
+    if id == RID_OSS_QUARTER_REGISTER() { return OssDispatch { handled: 1, out: act_oss_register(ctx, db)? } }
+    if id == RID_OSS_RATES() { return OssDispatch { handled: 1, out: act_oss_rates_index(ctx, db)? } }
+    if id == RID_OSS_RATE_CREATE() { return OssDispatch { handled: 1, out: act_oss_rate_create(ctx, db)? } }
+    if id == RID_OSS_RATE_COPY() { return OssDispatch { handled: 1, out: act_oss_rate_copy(ctx, db)? } }
+    if id == RID_OSS_RATE_DELETE() { return OssDispatch { handled: 1, out: act_oss_rate_delete(ctx, db)? } }
+    return OssDispatch { handled: 0, out: fmr_out(fmr_json(200, "{}"), db) }
+}

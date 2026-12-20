@@ -41,6 +41,7 @@ fn company_to_json(q: OrmQuery, row: i64) -> JObj {
     o = jobj_str(o, "iban", orm_cell_by(q, row, "iban"))
     o = jobj_str(o, "bic", orm_cell_by(q, row, "bic"))
     o = jobj_str(o, "inventory_valuation_method", orm_cell_by(q, row, "inventory_valuation_method"))
+    o = jobj_i64(o, "oss_enabled", orm_cell_by_i64(q, row, "oss_enabled"))
     let fysm = orm_cell_by_i64(q, row, "fiscal_year_start_month")
     if fysm > 0 {
         o = jobj_i64(o, "fiscal_year_start_month", fysm)
@@ -106,6 +107,7 @@ fn company_cols() -> Vec<str> {
     vec_push(c, "authorized_person_name")
     vec_push(c, "authorized_person_egn")
     vec_push(c, "vat_branch_number")
+    vec_push(c, "oss_enabled")
     vec_push(c, "tax_accounting_basis")
     vec_push(c, "tax_entity")
     vec_push(c, "software_company_name")

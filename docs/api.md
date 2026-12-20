@@ -232,6 +232,16 @@ JSON на екрана (сумите с точка); файлът е XHTML та�
 | GET | `/v1/vat/margin/preview?month=YYYY-MM` — преглед по стока + грешки |
 | POST | `/v1/vat/margin` `{month}` — създава потвърден протокол и статия 702/4532 |
 | DELETE | `/v1/vat/margin/{id}` — трие протокола и статията |
+| GET/POST | `/v1/oss/reports` — OSS отчети (чл.119 ал.5) |
+| GET/PATCH/DELETE | `/v1/oss/reports/{id}` — детайл / редакция (само чернова) / триене |
+| GET | `/v1/oss/reports/{id}/preview` — грешки + обобщение по държава/ставка |
+| POST | `/v1/oss/reports/{id}/confirm` `/unpost` — статия 411/приход/4534 / връщане в чернова |
+| GET | `/v1/oss/month/{month}` — основа за месеца и дали е деклариран |
+| POST/DELETE | `/v1/oss/month/{month}/declare` — документ вид 81 в дневника / премахване |
+| GET | `/v1/oss/quarter/{year}/{quarter}` `/register` — справка чл.159 / регистър |
+| POST | `/v1/oss/quarter/{year}/{quarter}/freeze` `/submit` `/unsubmit` |
+| GET/POST | `/v1/oss/rates` — OSS ставки по държава |
+| POST/DELETE | `/v1/oss/rates/{id}/copy`, `/v1/oss/rates/{id}` |
 | CRUD | `/v1/dividend-distributions` — PATCH `{status}` за одобрение / връщане |
 | POST | `/v1/dividends/{id}/pay` `{is_paid, payment_date}` — само след одобрение |
 | CRUD | `/v1/recipes` (BOM: изход + материали + фира) |

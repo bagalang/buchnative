@@ -1,0 +1,188 @@
+// actions/oss_month.baga — месечно OSS деклариране в дневника за продажби
+// (документ вид 81, колона 23 → клетка 18). Порт на Botyaga.Oss.Monthly.
+
+import "../models/oss.baga"
+import "../models/invoice.baga"
+import "../models/journal.baga"
+import "../models/fx.baga"
+import "oss_core.baga"
+import "vat_fmt.baga"
+import "payroll_util.baga"
+import "txn.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/action.baga"
+import "fmrbaga/jsonx.baga"
+import "ormbaga/orm.baga"
+import "std/str/str.baga"
+
+fn oss_inv_json(db: OrmDb, inv_id: i64) -> JObj !IO !Net {
+    let iq = invoice_find(db, inv_id)?
+    if orm_ok_q(iq) == 0 || orm_nrows(iq) < 1 {
+        return jobj_new()
+    }
+    let mut o = invoice_to_json(iq, 0)
+    let lq = invoice_lines_by_invoice(orm_db_q(iq), inv_id)?
+    o = jobj_arr(o, "lines", invoice_lines_list_json(lq))
+    return o
+}
+
+fn act_oss_month_info(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "vat:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let month = str_trim(fmr_param(ctx, "month"))
+    if oss_month_ok(month) == 0 {
+        return act_err(pc.db, 422, "month е задължителен (YYYY-MM)")
+    }
+    let base = oss_month_base(pc.db, pc.company_id, month)?
+    let inv_id = oss_declared_invoice_row(pc.db, pc.company_id, month)?
+    let mut decl: i64 = 0
+    if inv_id > 0 {
+        decl = 1
+    }
+    let mut o = jobj_new()
+    o = jobj_str(o, "month", month)
+    o = jobj_str(o, "base", vat_money(base))
+    o = jobj_bool(o, "declared", decl)
+    return act_ok(pc.db, o)
+}
+
+fn act_oss_month_declare(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "vat:write")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let month = str_trim(fmr_param(ctx, "month"))
+    if oss_month_ok(month) == 0 {
+        return act_err(pc.db, 422, "month е задължителен (YYYY-MM)")
+    }
+    let existing = oss_declared_invoice_row(pc.db, pc.company_id, month)?
+    if existing > 0 {
+        return act_ok(pc.db, oss_inv_json(pc.db, existing)?)
+    }
+    let base_d = oss_month_base(pc.db, pc.company_id, month)?
+    let base_s = vat_money(base_d)
+    let cpq = oss_population_id(pc.db, pc.company_id)?
+    if orm_ok_q(cpq) == 0 || orm_nrows(cpq) < 1 {
+        return act_err(orm_db_q(cpq), 500, "няма контрагент „Население“")
+    }
+    let mut d = orm_db_q(cpq)
+    let cp_id = orm_cell_by_i64(cpq, 0, "id")
+    let cp_name = orm_cell_by(cpq, 0, "name")
+    let prq = oss_product_id(d, pc.company_id)?
+    if orm_ok_q(prq) == 0 || orm_nrows(prq) < 1 {
+        return act_err(orm_db_q(prq), 500, "няма продукт „OSS доставки“")
+    }
+    d = orm_db_q(prq)
+    let prod_id = orm_cell_by_i64(prq, 0, "id")
+    let bc = company_base_currency(d, pc.company_id)?
+    if bc.ok == 0 {
+        return act_err(bc.db, 500, "фирмата липсва")
+    }
+    d = bc.db
+    let cur = bc.cur
+    let last = oss_last_day(month)
+    let number = concat("OSS-DECL-", month)
+    let bgn = bb_begin(d)?
+    if orm_ok(bgn) == 0 {
+        return act_err(orm_db_exec(bgn), 500, orm_err_exec(bgn))
+    }
+    d = orm_db_exec(bgn)
+    let hq = invoice_create_header(d, "out", number, "81", 0, last, "", last, month, cp_id, cur, "1", "", "", "0", "0", "", 0, pc.sub)?
+    if orm_ok_q(hq) == 0 || orm_nrows(hq) < 1 {
+        return act_err_rb(orm_db_q(hq), 500, "декларацията не се записа")
+    }
+    let inv_id = orm_cell_by_i64(hq, 0, "id")
+    d = orm_db_q(hq)
+    let ucols: Vec<str> = vec_new()
+    let uvals: Vec<str> = vec_new()
+    vec_push(ucols, "is_oss"); vec_push(uvals, "1")
+    let up = orm_update_by_id(d, invoice_table(), inv_id, ucols, uvals)?
+    if orm_ok(up) == 0 {
+        return act_err_rb(orm_db_exec(up), 500, orm_err_exec(up))
+    }
+    d = orm_db_exec(up)
+    let desc = concat("OSS доставки за ", month)
+    let li = invoice_line_insert(d, inv_id, prod_id, 0, desc, "1", "C62", base_s, base_s, "0", "0.00", base_s)?
+    if orm_ok(li) == 0 {
+        return act_err_rb(orm_db_exec(li), 500, orm_err_exec(li))
+    }
+    d = orm_db_exec(li)
+    let rc = invoice_recalc_totals(d, inv_id)?
+    if orm_ok(rc) == 0 {
+        return act_err_rb(orm_db_exec(rc), 500, orm_err_exec(rc))
+    }
+    d = orm_db_exec(rc)
+    // Декларацията влиза само в ДДС дневника (вид 81) — без счетоводни редове.
+    let eq = journal_entry_insert(d, last, "81", inv_id, concat("OSS декларация ", number), "sales", cp_id, cp_name, "", number, last, month, base_s, "0", pc.company_id)?
+    if orm_ok_q(eq) == 0 || orm_nrows(eq) < 1 {
+        return act_err_rb(orm_db_q(eq), 500, "статията не се записа")
+    }
+    let eid = orm_cell_by_i64(eq, 0, "id")
+    d = orm_db_q(eq)
+    let scols: Vec<str> = vec_new()
+    let svals: Vec<str> = vec_new()
+    vec_push(scols, "status"); vec_push(svals, "posted")
+    vec_push(scols, "journal_entry_id"); vec_push(svals, int_to_str(eid))
+    let su = orm_update_by_id(d, invoice_table(), inv_id, scols, svals)?
+    if orm_ok(su) == 0 {
+        return act_err_rb(orm_db_exec(su), 500, orm_err_exec(su))
+    }
+    d = orm_db_exec(su)
+    let com = bb_commit(d)?
+    d = orm_db_exec(com)
+    return act_ok(d, oss_inv_json(d, inv_id)?)
+}
+
+fn act_oss_month_undeclare(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "vat:write")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let month = str_trim(fmr_param(ctx, "month"))
+    if oss_month_ok(month) == 0 {
+        return act_err(pc.db, 422, "month е задължителен (YYYY-MM)")
+    }
+    let inv_id = oss_declared_invoice_row(pc.db, pc.company_id, month)?
+    if inv_id <= 0 {
+        return act_404(pc.db, "месецът не е деклариран")
+    }
+    let iq = invoice_find(pc.db, inv_id)?
+    if orm_ok_q(iq) == 0 || orm_nrows(iq) < 1 {
+        return act_404(orm_db_q(iq), "месецът не е деклариран")
+    }
+    let mut d = orm_db_q(iq)
+    let eid = orm_cell_by_i64(iq, 0, "journal_entry_id")
+    let bgn = bb_begin(d)?
+    if orm_ok(bgn) == 0 {
+        return act_err(orm_db_exec(bgn), 500, orm_err_exec(bgn))
+    }
+    d = orm_db_exec(bgn)
+    if eid > 0 {
+        let jd = journal_delete_entry(d, eid)?
+        if orm_ok(jd) == 0 {
+            return act_err_rb(orm_db_exec(jd), 500, orm_err_exec(jd))
+        }
+        d = orm_db_exec(jd)
+    }
+    let lq = invoice_lines_by_invoice(d, inv_id)?
+    d = orm_db_q(lq)
+    if orm_ok_q(lq) == 1 {
+        let mut i: i64 = 0
+        while i < orm_nrows(lq) {
+            let dl = kv_delete_by_id(d, invoice_line_table(), orm_cell_by_i64(lq, i, "id"))?
+            d = orm_db_exec(dl)
+            i = i + 1
+        }
+    }
+    let di = kv_delete_by_id(d, invoice_table(), inv_id)?
+    if orm_ok(di) == 0 {
+        return act_err_rb(orm_db_exec(di), 500, orm_err_exec(di))
+    }
+    d = orm_db_exec(di)
+    let com = bb_commit(d)?
+    d = orm_db_exec(com)
+    return act_no_content(d)
+}

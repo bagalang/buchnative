@@ -59,6 +59,7 @@ export const UNITS = ["C62", "H87", "KGM", "LTR", "MTR", "MTK", "MTQ", "HUR", "D
 export const VAT_RATES = ["20", "9", "0"];
 export const PAY_METHODS = ["банков превод", "в брой", "карта", "компенсация", "друго"];
 export const CURRENCIES = ["EUR", "USD", "GBP", "CHF", "BGN", "RON", "PLN", "TRY", "JPY", "CNY"];
+export const OSS_COUNTRIES = ["DE","FR","IT","ES","NL","BE","AT","PL","CZ","GR","RO","HU","PT","SE","DK","FI","IE","HR","SK","SI","BG"];
 
 export interface InvoiceLine {
   id?: number;
@@ -137,6 +138,8 @@ export interface Invoice {
   is_paid?: boolean;
   is_margin?: number;
   margin_export?: number;
+  is_oss?: number;
+  oss_country?: string;
   lines?: InvoiceLine[];
   counterpart?: InvoiceParty;
   company?: InvoiceParty;

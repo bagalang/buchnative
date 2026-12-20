@@ -43,6 +43,7 @@ struct VatLine {
     s_69: Decimal
     s_ex: Decimal
     s_tri: Decimal
+    s_oss: Decimal
 }
 
 struct VatCells {
@@ -100,7 +101,7 @@ fn vat_line_empty(kind: str) -> VatLine {
         p_no: z, p_fb: z, p_fv: z, p_pb: z, p_pv: z, p_adj: z, p_vop: z,
         s_tb: z, s_tv: z, s_b20: z, s_v20: z, s_vopb: z, s_82: z,
         s_vopv: z, s_pers: z, s_b9: z, s_v9: z, s_ch3: z, s_vod: z,
-        s_art: z, s_svc: z, s_69: z, s_ex: z, s_tri: z
+        s_art: z, s_svc: z, s_69: z, s_ex: z, s_tri: z, s_oss: z
     }
 }
 
@@ -221,6 +222,7 @@ fn vat_neg_line(ln: VatLine) -> VatLine {
     o.s_69 = dec_neg(o.s_69)
     o.s_ex = dec_neg(o.s_ex)
     o.s_tri = dec_neg(o.s_tri)
+    o.s_oss = dec_neg(o.s_oss)
     return o
 }
 
@@ -251,6 +253,14 @@ fn vat_reset_amounts(ln0: VatLine) -> VatLine {
     ln.s_69 = z
     ln.s_ex = z
     ln.s_tri = z
+    ln.s_oss = z
+    return ln
+}
+
+fn vat_add_oss_sale(ln0: VatLine, base: Decimal) -> VatLine {
+    let mut ln = ln0
+    ln.s_tb = vat_dadd(ln.s_tb, base)
+    ln.s_oss = vat_dadd(ln.s_oss, base)
     return ln
 }
 
@@ -305,6 +315,15 @@ fn vat_from_invoice(db: OrmDb, ln0: VatLine, inv_id: i64) -> VatFill !IO !Net {
         ln.doc_date = issue
     }
     if orm_cell_by_i64(iq, 0, "is_margin") == 1 && ln.kind == "sales" {
+        return vat_fill_ok(orm_db_q(iq), vat_reset_amounts(ln))
+    }
+    if orm_cell_by_i64(iq, 0, "is_oss") == 1 && ln.kind == "sales" {
+        let dt = orm_cell_by(iq, 0, "document_type")
+        if dt == "81" {
+            let mut r = vat_reset_amounts(ln)
+            r = vat_add_oss_sale(r, vat_parse_amt(orm_cell_by(iq, 0, "net_amount")))
+            return vat_fill_ok(orm_db_q(iq), r)
+        }
         return vat_fill_ok(orm_db_q(iq), vat_reset_amounts(ln))
     }
     let lq = invoice_lines_by_invoice(orm_db_q(iq), inv_id)?
@@ -370,7 +389,7 @@ fn vat_cells_add(c: VatCells, ln: VatLine) -> VatCells {
         o.s15 = vat_dadd(o.s15, ln.s_vod)
         o.s16 = vat_dadd(o.s16, ln.s_art)
         o.s17 = vat_dadd(o.s17, ln.s_svc)
-        o.s18 = vat_dadd(o.s18, vat_dadd(ln.s_69, ln.s_tri))
+        o.s18 = vat_dadd(o.s18, vat_dadd(ln.s_69, vat_dadd(ln.s_tri, ln.s_oss)))
         o.s19 = vat_dadd(o.s19, ln.s_ex)
         return o
     }
@@ -430,6 +449,7 @@ fn vat_line_json(ln: VatLine, id: i64, row: i64) -> JObj {
     o = jobj_str(o, "base_art", vat_money(ln.s_art))
     o = jobj_str(o, "base_services", vat_money(ln.s_svc))
     o = jobj_str(o, "base_exempt", vat_money(ln.s_ex))
+    o = jobj_str(o, "base_oss", vat_money(ln.s_oss))
     let mut base = ln.s_tb
     let mut vat = ln.s_tv
     if ln.kind == "purchase" {

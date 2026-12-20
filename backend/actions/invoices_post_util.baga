@@ -1,0 +1,63 @@
+// actions/invoices_post_util.baga — общи помощници за осчетоводяване :
+// резолвване на сметка по номер, валутна конверсия и метод на оценка.
+
+import "../models/account.baga"
+import "../models/company.baga"
+import "inventory.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/action.baga"
+import "fmrbaga/jsonx.baga"
+import "ormbaga/orm.baga"
+import "std/str/str.baga"
+import "bagadecimal/src/decimal.baga"
+
+fn resolve_account(db: OrmDb, number: str, out_id: Vec<i64>) -> FmrOut !IO !Net {
+    let q = account_by_number(db, number)?
+    if orm_ok_q(q) == 0 {
+        return act_err(orm_db_q(q), 500, orm_err_q(q))
+    }
+    if orm_nrows(q) < 1 {
+        return act_err(orm_db_q(q), 422, concat("липсва сметка с номер ", number))
+    }
+    vec_push(out_id, orm_cell_by_i64(q, 0, "id"))
+    return act_ok(orm_db_q(q), jobj_new())
+}
+
+// Конверсия на сума от валутата на фактурата в основната валута на фирмата:
+// base = amount × fx_rate (2 знака). При fx_active=0 сумата се връща непроменена.
+fn inv_conv(amount: str, fx_rate: Decimal, fx_active: i64) -> str {
+    if fx_active == 0 {
+        return amount
+    }
+    let a = dec_parse(amount)
+    if a.ok == 0 {
+        return amount
+    }
+    let m = dec_mul(a.value, fx_rate)
+    if m.ok == 0 {
+        return amount
+    }
+    let r = dec_round_dp(m.value, 2)
+    if r.ok == 0 {
+        return amount
+    }
+    return dec_to_string(r.value)
+}
+
+// Методът на оценка е на конкретната фирма, не на първата в списъка —
+// при повече от една фирма company_all даваше чуждия метод.
+fn company_valuation_method(db: OrmDb, company_id: i64) -> InvResult !IO !Net {
+    let cq = company_find(db, company_id)?
+    if orm_ok_q(cq) == 0 {
+        return inv_err(orm_db_q(cq), orm_err_q(cq))
+    }
+    let mut method = "WAC"
+    if orm_nrows(cq) > 0 {
+        let m = orm_cell_by(cq, 0, "inventory_valuation_method")
+        if m != "" {
+            method = m
+        }
+    }
+    return InvResult { ok: 1, err: "", db: orm_db_q(cq), cost: method }
+}
+

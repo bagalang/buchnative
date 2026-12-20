@@ -143,6 +143,8 @@ fn act_invoices_create(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
     }
     let im_flag = jreq_i64(b.doc, b.root, "is_margin")
     let me_flag = jreq_i64(b.doc, b.root, "margin_export")
+    let io_flag = jreq_i64(b.doc, b.root, "is_oss")
+    let oc_str = jopt_str(b.doc, b.root, "oss_country", "")
     if orm_ok_db(db) == 0 {
         return act_err(db, 503, "database unavailable")
     }
@@ -187,6 +189,17 @@ fn act_invoices_create(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
         }
         vec_push(lcols, "margin_export")
         vec_push(lvals, int_to_str(me_flag.num))
+    }
+    if io_flag.present == 1 {
+        if io_flag.ok == 0 {
+            return act_422_field_rb(db2, "is_oss", io_flag)
+        }
+        vec_push(lcols, "is_oss")
+        vec_push(lvals, int_to_str(io_flag.num))
+    }
+    if oc_str.present == 1 {
+        vec_push(lcols, "oss_country")
+        vec_push(lvals, oc_str.val)
     }
     if vec_len(lcols) > 0 {
         let lup = orm_update_by_id(db2, invoice_table(), new_id, lcols, lvals)?

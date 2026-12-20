@@ -1,0 +1,441 @@
+// actions/oss_quarter.baga — тримесечна OSS справка-декларация по чл.159 ЗДДС
+// (Приложение 32): регистър на OSS доставките, замразяване и подаване.
+
+import "../models/oss.baga"
+import "oss_core.baga"
+import "vat_fmt.baga"
+import "payroll_util.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/action.baga"
+import "fmrbaga/jsonx.baga"
+import "ormbaga/orm.baga"
+import "std/json/json.baga"
+import "std/str/str.baga"
+import "bagadecimal/src/decimal.baga"
+import "../models/kvtime.baga"
+
+struct OssRegRow {
+    month: str,
+    doc: str,
+    country: str,
+    supply_kind: str,
+    rate_kind: str,
+    rate: str,
+    base_eur: str,
+    vat_eur: str,
+    correction_quarter: str
+}
+
+fn oss_q_months(q: i64) -> Vec<i64> {
+    let out: Vec<i64> = vec_new()
+    let m0 = (q - 1) * 3 + 1
+    vec_push(out, m0)
+    vec_push(out, m0 + 1)
+    vec_push(out, m0 + 2)
+    return out
+}
+
+fn oss_in_month_set(m: str, year: i64, ms: Vec<i64>) -> i64 {
+    let mut i: i64 = 0
+    while i < vec_len(ms) {
+        let key = concat(int_to_str(year), concat("-", oss_pad2(vec_get(ms, i))))
+        if key == m {
+            return 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn oss_register_rows(db: OrmDb, company_id: i64, year: i64, q: i64) -> Vec<OssRegRow> !IO !Net {
+    let rows: Vec<OssRegRow> = vec_new()
+    let ms = oss_q_months(q)
+    let from = concat(int_to_str(year), concat("-", concat(oss_pad2(vec_get(ms, 0)), "-01")))
+    let to_month = concat(int_to_str(year), concat("-", oss_pad2(vec_get(ms, 2))))
+    let to = oss_last_day(to_month)
+    let rq = oss_reports_by_company(db, company_id)?
+    if orm_ok_q(rq) == 1 {
+        let mut i: i64 = 0
+        while i < orm_nrows(rq) {
+            let dd = orm_cell_by(rq, i, "doc_date")
+            if orm_cell_by(rq, i, "status") == "active" && kv_strcmp(dd, from) >= 0 && kv_strcmp(dd, to) <= 0 {
+                let rid = orm_cell_by_i64(rq, i, "id")
+                let rmonth = orm_cell_by(rq, i, "month")
+                let rdoc = orm_cell_by(rq, i, "number")
+                let rcq = orm_cell_by(rq, i, "correction_quarter")
+                let lq = oss_lines_by_report(orm_db_q(rq), rid)?
+                if orm_ok_q(lq) == 1 {
+                    let mut j: i64 = 0
+                    while j < orm_nrows(lq) {
+                        vec_push(rows, OssRegRow { month: rmonth, doc: rdoc, country: orm_cell_by(lq, j, "country"), supply_kind: orm_cell_by(lq, j, "supply_kind"), rate_kind: orm_cell_by(lq, j, "rate_kind"), rate: orm_cell_by(lq, j, "rate"), base_eur: orm_cell_by(lq, j, "base_eur"), vat_eur: orm_cell_by(lq, j, "vat_eur"), correction_quarter: rcq })
+                        j = j + 1
+                    }
+                }
+            }
+            i = i + 1
+        }
+    }
+    let iq = kv_where_star(db, "invoices", "company_id", int_to_str(company_id))?
+    if orm_ok_q(iq) == 1 {
+        let mut k: i64 = 0
+        while k < orm_nrows(iq) {
+            let issue = orm_cell_by(iq, k, "issue_date")
+            if orm_cell_by_i64(iq, k, "is_oss") == 1 && orm_cell_by(iq, k, "status") == "posted" && orm_cell_by(iq, k, "document_type") != "81" && kv_strcmp(issue, from) >= 0 && kv_strcmp(issue, to) <= 0 {
+                let mut mkey = issue
+                if len(issue) >= 7 {
+                    mkey = substr(issue, 0, 7)
+                }
+                vec_push(rows, OssRegRow { month: mkey, doc: orm_cell_by(iq, k, "number"), country: orm_cell_by(iq, k, "oss_country"), supply_kind: "goods", rate_kind: "standard", rate: "0", base_eur: orm_cell_by(iq, k, "net_amount"), vat_eur: orm_cell_by(iq, k, "vat_amount"), correction_quarter: "" })
+            }
+            k = k + 1
+        }
+    }
+    return rows
+}
+
+fn oss_reg_rows_json(rows: Vec<OssRegRow>) -> JArr {
+    let mut arr = jarr_new()
+    let mut i: i64 = 0
+    while i < vec_len(rows) {
+        let r = vec_get(rows, i)
+        let mut o = jobj_new()
+        o = jobj_str(o, "month", r.month)
+        o = jobj_str(o, "doc", r.doc)
+        o = jobj_str(o, "country", r.country)
+        o = jobj_str(o, "supply_kind", r.supply_kind)
+        o = jobj_str(o, "rate_kind", r.rate_kind)
+        o = jobj_str(o, "rate", r.rate)
+        o = jobj_str(o, "base_eur", r.base_eur)
+        o = jobj_str(o, "vat_eur", r.vat_eur)
+        o = jobj_str(o, "correction_quarter", r.correction_quarter)
+        arr = jarr_obj(arr, o)
+        i = i + 1
+    }
+    return arr
+}
+
+fn oss_group_rows(rows: Vec<OssRegRow>) -> JArr {
+    let keys: Vec<str> = vec_new()
+    let bases: Vec<Decimal> = vec_new()
+    let vats: Vec<Decimal> = vec_new()
+    let mut i: i64 = 0
+    while i < vec_len(rows) {
+        let r = vec_get(rows, i)
+        let key = concat(r.country, concat("|", concat(r.supply_kind, concat("|", concat(r.rate_kind, concat("|", r.rate))))))
+        let b = vat_parse_amt(r.base_eur)
+        let v = vat_parse_amt(r.vat_eur)
+        let mut found: i64 = 0 - 1
+        let mut k: i64 = 0
+        while k < vec_len(keys) {
+            if vec_get(keys, k) == key {
+                found = k
+            }
+            k = k + 1
+        }
+        if found >= 0 {
+            vec_set(bases, found, vat_dadd(vec_get(bases, found), b))
+            vec_set(vats, found, vat_dadd(vec_get(vats, found), v))
+        } else {
+            vec_push(keys, key)
+            vec_push(bases, b)
+            vec_push(vats, v)
+        }
+        i = i + 1
+    }
+    let n = vec_len(keys)
+    let order: Vec<i64> = vec_new()
+    let mut oi: i64 = 0
+    while oi < n {
+        vec_push(order, oi)
+        oi = oi + 1
+    }
+    oi = 1
+    while oi < n {
+        let cur = vec_get(order, oi)
+        let mut oj = oi
+        while oj > 0 && kv_strcmp(vec_get(keys, vec_get(order, oj - 1)), vec_get(keys, cur)) > 0 {
+            vec_set(order, oj, vec_get(order, oj - 1))
+            oj = oj - 1
+        }
+        vec_set(order, oj, cur)
+        oi = oi + 1
+    }
+    let mut arr = jarr_new()
+    let mut j: i64 = 0
+    while j < n {
+        let idx = vec_get(order, j)
+        let parts = str_split(vec_get(keys, idx), "|")
+        let mut o = jobj_new()
+        o = jobj_str(o, "country", vec_get(parts, 0))
+        o = jobj_str(o, "supply_kind", vec_get(parts, 1))
+        o = jobj_str(o, "rate_kind", vec_get(parts, 2))
+        o = jobj_str(o, "rate", vec_get(parts, 3))
+        o = jobj_str(o, "base_eur", vat_money(vec_get(bases, idx)))
+        o = jobj_str(o, "vat_eur", vat_money(vec_get(vats, idx)))
+        arr = jarr_obj(arr, o)
+        j = j + 1
+    }
+    return arr
+}
+
+fn oss_quarter_data(db: OrmDb, company_id: i64, year: i64, q: i64) -> JObj !IO !Net {
+    let rows = oss_register_rows(db, company_id, year, q)?
+    let ms = oss_q_months(q)
+    let cur: Vec<OssRegRow> = vec_new()
+    let corr: Vec<OssRegRow> = vec_new()
+    let serv: Vec<OssRegRow> = vec_new()
+    let goods: Vec<OssRegRow> = vec_new()
+    let mut i: i64 = 0
+    while i < vec_len(rows) {
+        let r = vec_get(rows, i)
+        let in_set = oss_in_month_set(r.month, year, ms)
+        if in_set == 1 {
+            vec_push(cur, r)
+            if r.supply_kind == "services" {
+                vec_push(serv, r)
+            } else {
+                vec_push(goods, r)
+            }
+        } else {
+            if r.correction_quarter != "" {
+                vec_push(corr, r)
+            }
+        }
+        i = i + 1
+    }
+    // part4: обобщение по държава (само ДДС) и part5_total
+    let countries: Vec<str> = vec_new()
+    let cvats: Vec<Decimal> = vec_new()
+    let mut ci: i64 = 0
+    while ci < vec_len(cur) {
+        let r = vec_get(cur, ci)
+        let mut found: i64 = 0 - 1
+        let mut k: i64 = 0
+        while k < vec_len(countries) {
+            if vec_get(countries, k) == r.country {
+                found = k
+            }
+            k = k + 1
+        }
+        if found >= 0 {
+            vec_set(cvats, found, vat_dadd(vec_get(cvats, found), vat_parse_amt(r.vat_eur)))
+        } else {
+            vec_push(countries, r.country)
+            vec_push(cvats, vat_parse_amt(r.vat_eur))
+        }
+        ci = ci + 1
+    }
+    let cn = vec_len(countries)
+    let corder: Vec<i64> = vec_new()
+    let mut coi: i64 = 0
+    while coi < cn {
+        vec_push(corder, coi)
+        coi = coi + 1
+    }
+    coi = 1
+    while coi < cn {
+        let curi = vec_get(corder, coi)
+        let mut oj = coi
+        while oj > 0 && kv_strcmp(vec_get(countries, vec_get(corder, oj - 1)), vec_get(countries, curi)) > 0 {
+            vec_set(corder, oj, vec_get(corder, oj - 1))
+            oj = oj - 1
+        }
+        vec_set(corder, oj, curi)
+        coi = coi + 1
+    }
+    let mut part4 = jarr_new()
+    let mut total = dec_zero()
+    let mut j: i64 = 0
+    while j < cn {
+        let idx = vec_get(corder, j)
+        let v = vec_get(cvats, idx)
+        if dec_is_zero(v) == 0 {
+            total = vat_dadd(total, v)
+        }
+        let mut o = jobj_new()
+        o = jobj_str(o, "country", vec_get(countries, idx))
+        o = jobj_str(o, "vat_eur", vat_money(v))
+        part4 = jarr_obj(part4, o)
+        j = j + 1
+    }
+    let mut data = jobj_new()
+    data = jobj_i64(data, "year", year)
+    data = jobj_i64(data, "quarter", q)
+    data = jobj_raw(data, "part2a", jarr_encode(oss_group_rows(serv)))
+    data = jobj_raw(data, "part2b", jarr_encode(oss_group_rows(goods)))
+    data = jobj_raw(data, "part3", jarr_encode(oss_group_rows(corr)))
+    data = jobj_raw(data, "part4", jarr_encode(part4))
+    data = jobj_str(data, "part5_total", vat_money(total))
+    return data
+}
+
+fn oss_year_quarter(ctx: FmrCtx) -> Vec<i64> {
+    let out: Vec<i64> = vec_new()
+    vec_push(out, parse_int(fmr_param(ctx, "year")))
+    vec_push(out, parse_int(fmr_param(ctx, "quarter")))
+    return out
+}
+
+fn act_oss_quarter(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "vat:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let yq = oss_year_quarter(ctx)
+    let year = vec_get(yq, 0)
+    let q = vec_get(yq, 1)
+    if q < 1 || q > 4 {
+        return act_err(pc.db, 422, "невалидно тримесечие")
+    }
+    let dq = oss_decl_find(pc.db, pc.company_id, year, q)?
+    if orm_ok_q(dq) == 0 {
+        return act_err(orm_db_q(dq), 500, orm_err_q(dq))
+    }
+    let mut o = jobj_new()
+    if orm_nrows(dq) > 0 {
+        o = jobj_str(o, "status", orm_cell_by(dq, 0, "status"))
+        o = jobj_str(o, "submitted_at", orm_cell_by(dq, 0, "submitted_at"))
+        o = jobj_str(o, "submission_no", orm_cell_by(dq, 0, "submission_no"))
+        let frozen = orm_cell_by(dq, 0, "frozen")
+        if frozen != "" {
+            o = jobj_raw(o, "data", frozen)
+        } else {
+            o = jobj_obj(o, "data", oss_quarter_data(orm_db_q(dq), pc.company_id, year, q)?)
+        }
+        return act_ok(orm_db_q(dq), o)
+    }
+    o = jobj_str(o, "status", "draft")
+    o = jobj_obj(o, "data", oss_quarter_data(orm_db_q(dq), pc.company_id, year, q)?)
+    return act_ok(orm_db_q(dq), o)
+}
+
+fn act_oss_quarter_freeze(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "vat:write")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let yq = oss_year_quarter(ctx)
+    let year = vec_get(yq, 0)
+    let q = vec_get(yq, 1)
+    if q < 1 || q > 4 {
+        return act_err(pc.db, 422, "невалидно тримесечие")
+    }
+    let data = oss_quarter_data(pc.db, pc.company_id, year, q)?
+    let frozen = jobj_encode(data)
+    let dq = oss_decl_find(pc.db, pc.company_id, year, q)?
+    if orm_ok_q(dq) == 0 {
+        return act_err(orm_db_q(dq), 500, orm_err_q(dq))
+    }
+    let mut d = orm_db_q(dq)
+    if orm_nrows(dq) > 0 {
+        let cols: Vec<str> = vec_new()
+        let vals: Vec<str> = vec_new()
+        vec_push(cols, "status"); vec_push(vals, "final")
+        vec_push(cols, "frozen"); vec_push(vals, frozen)
+        let up = orm_update_by_id(d, oss_decl_table(), orm_cell_by_i64(dq, 0, "id"), cols, vals)?
+        if orm_ok(up) == 0 {
+            return act_err(orm_db_exec(up), 500, orm_err_exec(up))
+        }
+        d = orm_db_exec(up)
+    } else {
+        let cols: Vec<str> = vec_new()
+        let vals: Vec<str> = vec_new()
+        vec_push(cols, "company_id"); vec_push(vals, int_to_str(pc.company_id))
+        vec_push(cols, "year"); vec_push(vals, int_to_str(year))
+        vec_push(cols, "quarter"); vec_push(vals, int_to_str(q))
+        vec_push(cols, "status"); vec_push(vals, "final")
+        vec_push(cols, "submitted_at"); vec_push(vals, "")
+        vec_push(cols, "submission_no"); vec_push(vals, "")
+        vec_push(cols, "frozen"); vec_push(vals, frozen)
+        vec_push(cols, "created_at"); vec_push(vals, kv_now_iso()?)
+        let ins = pay_insert(d, oss_decl_table(), cols, vals)?
+        if orm_ok_q(ins) == 0 {
+            return act_err(orm_db_q(ins), 500, orm_err_q(ins))
+        }
+        d = orm_db_q(ins)
+    }
+    let mut o = jobj_new()
+    o = jobj_str(o, "status", "final")
+    o = jobj_obj(o, "data", data)
+    return act_ok(d, o)
+}
+
+fn act_oss_quarter_submit(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "vat:write")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let yq = oss_year_quarter(ctx)
+    let year = vec_get(yq, 0)
+    let q = vec_get(yq, 1)
+    let dq = oss_decl_find(pc.db, pc.company_id, year, q)?
+    if orm_ok_q(dq) == 0 {
+        return act_err(orm_db_q(dq), 500, orm_err_q(dq))
+    }
+    if orm_nrows(dq) < 1 {
+        return act_404(orm_db_q(dq), "няма справка за това тримесечие")
+    }
+    if orm_cell_by(dq, 0, "status") != "final" {
+        return act_err(orm_db_q(dq), 422, "първо изгответе справката")
+    }
+    let req = pay_req(ctx, orm_db_q(dq))
+    if req.ok == 0 {
+        return req.out
+    }
+    let date = pay_s(req.doc, req.root, "date", "")
+    let number = pay_s(req.doc, req.root, "number", "")
+    let cols: Vec<str> = vec_new()
+    let vals: Vec<str> = vec_new()
+    vec_push(cols, "status"); vec_push(vals, "submitted")
+    vec_push(cols, "submitted_at"); vec_push(vals, date)
+    vec_push(cols, "submission_no"); vec_push(vals, number)
+    let up = orm_update_by_id(orm_db_q(dq), oss_decl_table(), orm_cell_by_i64(dq, 0, "id"), cols, vals)?
+    if orm_ok(up) == 0 {
+        return act_err(orm_db_exec(up), 500, orm_err_exec(up))
+    }
+    let mut o = jobj_new()
+    o = jobj_str(o, "status", "submitted")
+    return act_ok(orm_db_exec(up), o)
+}
+
+fn act_oss_quarter_unsubmit(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "vat:write")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let yq = oss_year_quarter(ctx)
+    let year = vec_get(yq, 0)
+    let q = vec_get(yq, 1)
+    let dq = oss_decl_find(pc.db, pc.company_id, year, q)?
+    if orm_ok_q(dq) == 0 {
+        return act_err(orm_db_q(dq), 500, orm_err_q(dq))
+    }
+    if orm_nrows(dq) < 1 {
+        return act_404(orm_db_q(dq), "няма справка за това тримесечие")
+    }
+    let cols: Vec<str> = vec_new()
+    let vals: Vec<str> = vec_new()
+    vec_push(cols, "status"); vec_push(vals, "final")
+    vec_push(cols, "submitted_at"); vec_push(vals, "")
+    vec_push(cols, "submission_no"); vec_push(vals, "")
+    let up = orm_update_by_id(orm_db_q(dq), oss_decl_table(), orm_cell_by_i64(dq, 0, "id"), cols, vals)?
+    if orm_ok(up) == 0 {
+        return act_err(orm_db_exec(up), 500, orm_err_exec(up))
+    }
+    let mut o = jobj_new()
+    o = jobj_str(o, "status", "final")
+    return act_ok(orm_db_exec(up), o)
+}
+
+fn act_oss_register(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "vat:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let yq = oss_year_quarter(ctx)
+    let rows = oss_register_rows(pc.db, pc.company_id, vec_get(yq, 0), vec_get(yq, 1))?
+    let mut o = jobj_new()
+    o = jobj_raw(o, "items", jarr_encode(oss_reg_rows_json(rows)))
+    return act_ok(pc.db, o)
+}

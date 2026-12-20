@@ -1,7 +1,7 @@
 "use client";
 
 import { api } from "../lib/api";
-import { CURRENCIES, Invoice, docTypeRequiresOriginal, docTypesFor } from "../lib/invoice";
+import { CURRENCIES, Invoice, OSS_COUNTRIES, docTypeRequiresOriginal, docTypesFor } from "../lib/invoice";
 import { CompanyLocation } from "../lib/locations";
 import { InvoiceFormCounterpart } from "./invoiceFormTypes";
 
@@ -37,6 +37,11 @@ export function InvoiceFormHeader({
   setIsMargin,
   marginExport,
   setMarginExport,
+  isOss,
+  setOss,
+  ossCountry,
+  setOssCountry,
+  ossEnabled,
 }: {
   t: (k: string) => string;
   direction: string;
@@ -69,6 +74,11 @@ export function InvoiceFormHeader({
   setIsMargin: (v: boolean) => void;
   marginExport: boolean;
   setMarginExport: (v: boolean) => void;
+  isOss: boolean;
+  setOss: (v: boolean) => void;
+  ossCountry: string;
+  setOssCountry: (v: string) => void;
+  ossEnabled: boolean;
 }) {
   return (
     <>
@@ -248,6 +258,23 @@ export function InvoiceFormHeader({
             </label>
           )}
         </div>
+        {ossEnabled && direction === "out" && (
+          <div style={{ marginTop: 14 }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontWeight: 500, cursor: "pointer" }}>
+              <input type="checkbox" checked={isOss} onChange={(e) => setOss(e.target.checked)} />
+              {t("invoices.is_oss")}
+            </label>
+            {isOss && (
+              <div className="field" style={{ marginTop: 10 }}>
+                <label className="label">{t("invoices.oss_country")}</label>
+                <select className="select" value={ossCountry} onChange={(e) => setOssCountry(e.target.value)}>
+                  <option value="">—</option>
+                  {OSS_COUNTRIES.map((c) => <option key={c} value={c}>{c}</option>)}
+                </select>
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       <section className="card invoice-section">
