@@ -1,0 +1,373 @@
+// actions/attachments.baga — прикачени файлове към документ (multipart качване,
+// сваляне, изтриване; данните се пазят base64 в KV). Порт на Botyaga.Attachments.
+
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/action.baga"
+import "fmrbaga/jsonx.baga"
+import "ormbaga/orm.baga"
+import "httpdbaga/http.baga"
+import "payroll_util.baga"
+import "txn.baga"
+import "../models/kvtime.baga"
+import "../models/payroll_core.baga"
+import "std/str/str.baga"
+import "std/bytes/bytes.baga"
+
+fn att_table() -> str {
+    return "attachments"
+}
+
+fn att_max_size() -> i64 {
+    return 20971520
+}
+
+fn att_list_q(db: OrmDb, company_id: i64, doc_type: str) -> OrmQuery !IO !Net {
+    return kv_where2_star(db, att_table(), "company_id", int_to_str(company_id), "doc_type", doc_type)?
+}
+
+fn att_find(db: OrmDb, id: i64) -> OrmQuery !IO !Net {
+    return kv_find_star(db, att_table(), id)?
+}
+
+fn att_meta_json(q: OrmQuery, row: i64) -> JObj {
+    let mut o = jobj_new()
+    o = jobj_i64(o, "id", orm_cell_by_i64(q, row, "id"))
+    o = jobj_str(o, "filename", orm_cell_by(q, row, "filename"))
+    o = jobj_str(o, "content_type", orm_cell_by(q, row, "content_type"))
+    o = jobj_i64(o, "size", orm_cell_by_i64(q, row, "size"))
+    o = jobj_str(o, "doc_type", orm_cell_by(q, row, "doc_type"))
+    o = jobj_i64(o, "doc_id", orm_cell_by_i64(q, row, "doc_id"))
+    return o
+}
+
+fn att_list_json(q: OrmQuery, doc_id: i64) -> JArr {
+    let mut arr = jarr_new()
+    if orm_ok_q(q) == 1 {
+        let mut i: i64 = 0
+        while i < orm_nrows(q) {
+            if orm_cell_by_i64(q, i, "doc_id") == doc_id {
+                arr = jarr_obj(arr, att_meta_json(q, i))
+            }
+            i = i + 1
+        }
+    }
+    return arr
+}
+
+fn att_exists_name(q: OrmQuery, doc_id: i64, filename: str) -> i64 {
+    if orm_ok_q(q) == 0 {
+        return 0
+    }
+    let mut i: i64 = 0
+    while i < orm_nrows(q) {
+        if orm_cell_by_i64(q, i, "doc_id") == doc_id && orm_cell_by(q, i, "filename") == filename {
+            return 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn att_insert(db: OrmDb, company_id: i64, doc_type: str, doc_id: i64, filename: str, content_type: str, size: i64, data_b64: str) -> OrmQuery !IO !Net !Time {
+    let cols: Vec<str> = vec_new()
+    vec_push(cols, "company_id")
+    vec_push(cols, "doc_type")
+    vec_push(cols, "doc_id")
+    vec_push(cols, "filename")
+    vec_push(cols, "content_type")
+    vec_push(cols, "size")
+    vec_push(cols, "data")
+    vec_push(cols, "created_at")
+    let vals: Vec<str> = vec_new()
+    vec_push(vals, int_to_str(company_id))
+    vec_push(vals, doc_type)
+    vec_push(vals, int_to_str(doc_id))
+    vec_push(vals, filename)
+    vec_push(vals, content_type)
+    vec_push(vals, int_to_str(size))
+    vec_push(vals, data_b64)
+    vec_push(vals, kv_now_iso()?)
+    return pay_insert(db, att_table(), cols, vals)?
+}
+
+fn att_delete_for(db: OrmDb, company_id: i64, doc_type: str, doc_id: i64) -> OrmDb !IO !Net {
+    let mut d = db
+    let q = kv_where2_star(d, att_table(), "company_id", int_to_str(company_id), "doc_type", doc_type)?
+    d = orm_db_q(q)
+    if orm_ok_q(q) == 0 {
+        return d
+    }
+    let mut i: i64 = 0
+    while i < orm_nrows(q) {
+        if orm_cell_by_i64(q, i, "doc_id") == doc_id {
+            let dl = kv_delete_by_id(d, att_table(), orm_cell_by_i64(q, i, "id"))?
+            d = orm_db_exec(dl)
+        }
+        i = i + 1
+    }
+    return d
+}
+
+// ── multipart/form-data ───────────────────────────────────────────────────
+
+struct AttUpload {
+    ok: i64,
+    err: str,
+    filename: str,
+    content_type: str,
+    size: i64,
+    data_b64: str
+}
+
+fn att_fail(err: str) -> AttUpload {
+    return AttUpload { ok: 0, err: err, filename: "", content_type: "", size: 0, data_b64: "" }
+}
+
+fn att_find_bytes(b: bytes, needle: str, from: i64) -> i64 {
+    let nl = len(needle)
+    if nl == 0 {
+        return from
+    }
+    let total = bytes_len(b)
+    let mut i = from
+    while i + nl <= total {
+        let mut m: i64 = 1
+        let mut j: i64 = 0
+        while j < nl {
+            if bytes_at(b, i + j) != byte_at(needle, j) {
+                m = 0
+                j = nl
+            } else {
+                j = j + 1
+            }
+        }
+        if m == 1 {
+            return i
+        }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+fn att_bytes_to_str(b: bytes, from: i64, to: i64) -> str {
+    let mut out = ""
+    let mut i = from
+    while i < to {
+        out = concat(out, byte_chr(bytes_at(b, i)))
+        i = i + 1
+    }
+    return out
+}
+
+fn att_headers_str(b: bytes, from: i64, to: i64) -> str {
+    return att_bytes_to_str(b, from, to)
+}
+
+fn att_header_find(h: str, needle: str) -> i64 {
+    return str_find(h, needle)
+}
+
+fn att_parse_multipart(ctx: FmrCtx) -> AttUpload {
+    let ct = fmr_header(ctx, "content-type")
+    let bp = str_find(ct, "boundary=")
+    if bp < 0 {
+        return att_fail("очаква се файл (multipart)")
+    }
+    let mut boundary = substr(ct, bp + 9, len(ct))
+    let semi = str_find(boundary, ";")
+    if semi >= 0 {
+        boundary = substr(boundary, 0, semi)
+    }
+    boundary = str_trim(boundary)
+    if len(boundary) >= 2 && char_at(boundary, 0) == 34 && char_at(boundary, len(boundary) - 1) == 34 {
+        boundary = substr(boundary, 1, len(boundary) - 1)
+    }
+    if boundary == "" {
+        return att_fail("очаква се файл (multipart)")
+    }
+    let b = http_body_bytes(ctx.req)
+    let total = bytes_len(b)
+    if total == 0 {
+        return att_fail("липсва файл")
+    }
+    let delim = concat("--", boundary)
+    let mut p = att_find_bytes(b, delim, 0)
+    if p < 0 {
+        return att_fail("очаква се файл (multipart)")
+    }
+    p = p + len(delim)
+    if p + 2 <= total && bytes_at(b, p) == 45 && bytes_at(b, p + 1) == 45 {
+        return att_fail("липсва файл")
+    }
+    while p < total && (bytes_at(b, p) == 13 || bytes_at(b, p) == 10) {
+        p = p + 1
+    }
+    let hdr_end = att_find_bytes(b, "\r\n\r\n", p)
+    if hdr_end < 0 {
+        return att_fail("очаква се файл (multipart)")
+    }
+    let headers = att_headers_str(b, p, hdr_end)
+    let mut filename = ""
+    let fp = att_header_find(headers, "filename=\"")
+    if fp >= 0 {
+        let rest = substr(headers, fp + 10, len(headers))
+        let q = str_find(rest, "\"")
+        if q >= 0 {
+            filename = substr(rest, 0, q)
+        }
+    }
+    if filename == "" {
+        return att_fail("очаква се файл (multipart)")
+    }
+    let mut ctype = "application/octet-stream"
+    let mut cp = att_header_find(headers, "Content-Type:")
+    if cp < 0 {
+        cp = att_header_find(headers, "content-type:")
+    }
+    if cp >= 0 {
+        let rest = substr(headers, cp + 13, len(headers))
+        let nl = str_find(rest, "\r\n")
+        let mut v = rest
+        if nl >= 0 {
+            v = substr(rest, 0, nl)
+        }
+        v = str_trim(v)
+        if v != "" {
+            ctype = v
+        }
+    }
+    let data_start = hdr_end + 4
+    let next_mark = concat("\r\n", delim)
+    let next = att_find_bytes(b, next_mark, data_start)
+    let mut data_end = total
+    if next >= 0 {
+        data_end = next
+    }
+    let size = data_end - data_start
+    if size > att_max_size() {
+        return att_fail("файлът е над 20 MB")
+    }
+    let v: Vec<i64> = vec_new()
+    let mut i = data_start
+    while i < data_end {
+        vec_push(v, bytes_at(b, i))
+        i = i + 1
+    }
+    let b64 = base64_encode(v)
+    return AttUpload { ok: 1, err: "", filename: filename, content_type: ctype, size: size, data_b64: b64 }
+}
+
+fn att_decode_b64(s: str) -> bytes {
+    let v = base64_decode(s)
+    let mut out = bytes_new(0)
+    let mut i: i64 = 0
+    while i < vec_len(v) {
+        out = bytes_push(out, vec_get(v, i))
+        i = i + 1
+    }
+    return out
+}
+
+fn att_safe_filename(name: str) -> str {
+    let mut out = ""
+    let mut i: i64 = 0
+    while i < len(name) {
+        let b = byte_at(name, i)
+        if b == 34 {
+            out = concat(out, "'")
+        } else if b != 13 && b != 10 {
+            out = concat(out, byte_chr(b))
+        }
+        i = i + 1
+    }
+    return out
+}
+
+// ── HTTP действия ─────────────────────────────────────────────────────────
+
+fn act_att_index(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let dt = fmr_param(ctx, "doc_type")
+    let did = fmr_param_i64(ctx, "doc_id")
+    let q = att_list_q(pc.db, pc.company_id, dt)?
+    if orm_ok_q(q) == 0 {
+        return act_err(orm_db_q(q), 500, orm_err_q(q))
+    }
+    let mut o = jobj_new()
+    o = jobj_raw(o, "items", jarr_encode(att_list_json(q, did)))
+    return act_ok(orm_db_q(q), o)
+}
+
+fn act_att_create(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let dt = fmr_param(ctx, "doc_type")
+    let did = fmr_param_i64(ctx, "doc_id")
+    let up = att_parse_multipart(ctx)
+    if up.ok == 0 {
+        return act_err(pc.db, 422, up.err)
+    }
+    let q = att_list_q(pc.db, pc.company_id, dt)?
+    if orm_ok_q(q) == 0 {
+        return act_err(orm_db_q(q), 500, orm_err_q(q))
+    }
+    if att_exists_name(q, did, up.filename) == 1 {
+        return act_err(orm_db_q(q), 422, "вече има файл с това име")
+    }
+    let ins = att_insert(orm_db_q(q), pc.company_id, dt, did, up.filename, up.content_type, up.size, up.data_b64)?
+    if orm_ok_q(ins) == 0 {
+        return act_err(orm_db_q(ins), 500, orm_err_q(ins))
+    }
+    return act_created(orm_db_q(ins), att_meta_json(ins, 0))
+}
+
+fn act_att_download(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let id = fmr_param_i64(ctx, "id")
+    let q = att_find(pc.db, id)?
+    if orm_ok_q(q) == 0 {
+        return act_err(orm_db_q(q), 500, orm_err_q(q))
+    }
+    if orm_nrows(q) < 1 || orm_cell_by_i64(q, 0, "company_id") != pc.company_id {
+        return act_404(orm_db_q(q), "файлът не е намерен")
+    }
+    let data = att_decode_b64(orm_cell_by(q, 0, "data"))
+    let mut mime = orm_cell_by(q, 0, "content_type")
+    if mime == "" {
+        mime = "application/octet-stream"
+    }
+    let fname = att_safe_filename(orm_cell_by(q, 0, "filename"))
+    let mut r = http_response_bytes(200, data)
+    r = http_set_header(r, "Content-Type", mime)
+    r = http_set_header(r, "Content-Disposition", concat(concat("attachment; filename=\"", fname), "\""))
+    return fmr_out(r, orm_db_q(q))
+}
+
+fn act_att_delete(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let id = fmr_param_i64(ctx, "id")
+    let q = att_find(pc.db, id)?
+    if orm_ok_q(q) == 0 {
+        return act_err(orm_db_q(q), 500, orm_err_q(q))
+    }
+    if orm_nrows(q) < 1 || orm_cell_by_i64(q, 0, "company_id") != pc.company_id {
+        return act_404(orm_db_q(q), "файлът не е намерен")
+    }
+    let dl = kv_delete_by_id(orm_db_q(q), att_table(), id)?
+    if orm_ok(dl) == 0 {
+        return act_err(orm_db_exec(dl), 500, orm_err_exec(dl))
+    }
+    return act_no_content(orm_db_exec(dl))
+}

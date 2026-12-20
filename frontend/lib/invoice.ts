@@ -89,6 +89,25 @@ export interface InvoiceParty {
   contact_person?: string;
 }
 
+export interface AuditEntry {
+  id: number;
+  company_id: number;
+  user_id: number;
+  user_login: string;
+  user_name: string;
+  entity_type: string;
+  entity_id: number;
+  entity_number: string;
+  action: string;
+  summary: string;
+  old_amount: string;
+  new_amount: string;
+  amount_changed?: boolean;
+  old_data?: unknown;
+  new_data?: unknown;
+  created_at: string;
+}
+
 export interface Invoice {
   id: number;
   direction: string;
@@ -115,6 +134,7 @@ export interface Invoice {
   journal_entry_id?: number;
   location_id?: number;
   bank_account_id?: number;
+  is_paid?: boolean;
   lines?: InvoiceLine[];
   counterpart?: InvoiceParty;
   company?: InvoiceParty;
@@ -134,7 +154,7 @@ export function emptyLine(): InvoiceLine {
   };
 }
 
-export { todayIso, formatBgDate, toDateInput } from "./dates";
+export { todayIso, formatBgDate, formatBgDateTime, toDateInput } from "./dates";
 
 export function normVatRate(s: string | undefined | null): string {
   const n = num(String(s ?? ""));

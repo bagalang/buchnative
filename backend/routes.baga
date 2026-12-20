@@ -74,6 +74,7 @@ import "std/time/time.baga"
 
 import "routes_rid.baga"
 import "routes_payroll.baga"
+import "routes_contracts.baga"
 
 
 
@@ -295,6 +296,7 @@ fn fmr_build_app() -> FmrApp !IO {
 
 
     app = fmr_register_payroll(app)
+    app = fmr_register_contracts(app)
     return app
 }
 
@@ -534,6 +536,10 @@ fn fmr_dispatch(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Random !Time {
     if id == RID_FS_FORMULAS_DEFAULTS() { return act_fs_formulas_defaults(ctx, db)? }
     if id == RID_FS_FORMULAS_VALIDATE() { return act_fs_formulas_validate(ctx, db)? }
     if id == RID_FS_FORMULAS_CLEAR() { return act_fs_formulas_clear(ctx, db)? }
+    let cd = fmr_dispatch_contracts(id, ctx, db)?
+    if cd.handled == 1 {
+        return cd.out
+    }
     let pd = fmr_dispatch_payroll(id, ctx, db)?
     if pd.handled == 1 {
         return pd.out

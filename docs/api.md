@@ -133,6 +133,32 @@ JSON на екрана (сумите с точка); файлът е XHTML та�
 се пълнят от формули в Настройки (салда `+304Д`, обороти `+702ОК`,
 кореспонденции `+304Д/401К`).
 
+## Договори, прикачени файлове и плащане
+
+База `/v1/contracts`, право `accounting:read` (четене) / `accounting:write`.
+
+| Метод | Път | Описание |
+|-------|-----|----------|
+| GET/POST | `/v1/contracts` | списък (страници) / нов договор |
+| GET/PATCH/DELETE | `/v1/contracts/{id}` | детайл (график/месеци/анекси/одит) / редакция / триене |
+| POST | `/v1/contracts/{id}/status` | статус (pause/resume/complete/terminate) |
+| POST | `/v1/contracts/{id}/skip-month`, `/unskip-month` | пропуснат месец при абонамент |
+| POST | `/v1/contracts/{id}/invoice-month` | чернова фактура за месец |
+| POST | `/v1/contracts/{id}/invoice-item` | чернова фактура за ред от графика |
+| POST | `/v1/contracts/{id}/annexes` | анекс (± сума) |
+| DELETE | `/v1/contracts/{id}/annexes/{annex_id}` | триене на последния анекс |
+
+| Метод | Път | Описание |
+|-------|-----|----------|
+| GET/POST | `/v1/attachments/{doc_type}/{doc_id}` | списък / multipart качване (до 20 MB) |
+| GET | `/v1/attachments/{id}/download` | сваляне на файл |
+| DELETE | `/v1/attachments/{id}` | триене на файл |
+
+| Метод | Път | Описание |
+|-------|-----|----------|
+| POST | `/v1/invoices/{id}/pay` | плащане на осчетоводена фактура (статия `payment`) |
+| POST | `/v1/invoices/{id}/unpay` | отмяна на плащането |
+
 ## ТРЗ (заплати)
 
 База `/v1/payroll`, право `accounting:read` (четене) / `accounting:write` /

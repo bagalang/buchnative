@@ -1,0 +1,63 @@
+// routes_contracts.baga — договори, прикачени файлове и плащане на фактури:
+// регистрация + диспечер (отделен от routes.baga заради filesize gate).
+
+import "actions/contracts_ops.baga"
+import "actions/contracts_status.baga"
+import "actions/contracts_gen.baga"
+import "actions/attachments.baga"
+import "actions/invoices_pay.baga"
+import "routes_rid.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/respond.baga"
+import "ormbaga/orm.baga"
+
+struct CtDispatch {
+    handled: i64,
+    out: FmrOut
+}
+
+fn fmr_register_contracts(app_in: FmrApp) -> FmrApp {
+    let mut app = app_in
+    app = fmr_route_meta(app, "GET", "/v1/contracts", RID_CT_INDEX(), "", "contracts", 0, "", "ContractList", "200", "limit,offset")
+    app = fmr_route_meta(app, "POST", "/v1/contracts", RID_CT_CREATE(), "", "contracts", 0, "ContractCreate", "Contract", "201", "")
+    app = fmr_route_meta(app, "GET", "/v1/contracts/{id}", RID_CT_SHOW(), "", "contracts", 0, "", "Contract", "200", "")
+    app = fmr_route_meta(app, "PATCH", "/v1/contracts/{id}", RID_CT_UPDATE(), "", "contracts", 0, "ContractUpdate", "Contract", "200", "")
+    app = fmr_route_meta(app, "DELETE", "/v1/contracts/{id}", RID_CT_DELETE(), "", "contracts", 0, "", "-", "204", "")
+    app = fmr_route_meta(app, "POST", "/v1/contracts/{id}/status", RID_CT_STATUS(), "", "contracts", 0, "ContractStatus", "Contract", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/contracts/{id}/skip-month", RID_CT_SKIP(), "", "contracts", 0, "ContractSkip", "Contract", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/contracts/{id}/unskip-month", RID_CT_UNSKIP(), "", "contracts", 0, "ContractSkip", "Contract", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/contracts/{id}/invoice-month", RID_CT_INVOICE_MONTH(), "", "contracts", 0, "ContractInvoice", "Invoice", "201", "")
+    app = fmr_route_meta(app, "POST", "/v1/contracts/{id}/invoice-item", RID_CT_INVOICE_ITEM(), "", "contracts", 0, "ContractInvoice", "Invoice", "201", "")
+    app = fmr_route_meta(app, "POST", "/v1/contracts/{id}/annexes", RID_CT_ANNEX_ADD(), "", "contracts", 0, "ContractAnnex", "Contract", "201", "")
+    app = fmr_route_meta(app, "DELETE", "/v1/contracts/{id}/annexes/{annex_id}", RID_CT_ANNEX_DELETE(), "", "contracts", 0, "", "Contract", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/attachments/{id}/download", RID_ATT_DOWNLOAD(), "", "attachments", 0, "", "AttachmentFile", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/attachments/{doc_type}/{doc_id}", RID_ATT_INDEX(), "", "attachments", 0, "", "AttachmentList", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/attachments/{doc_type}/{doc_id}", RID_ATT_CREATE(), "", "attachments", 0, "AttachmentUpload", "Attachment", "201", "")
+    app = fmr_route_meta(app, "DELETE", "/v1/attachments/{id}", RID_ATT_DELETE(), "", "attachments", 0, "", "-", "204", "")
+    app = fmr_route_meta(app, "POST", "/v1/invoices/{id}/pay", RID_INVOICES_PAY(), "", "invoices", 0, "", "JournalEntry", "201", "")
+    app = fmr_route_meta(app, "POST", "/v1/invoices/{id}/unpay", RID_INVOICES_UNPAY(), "", "invoices", 0, "", "-", "204", "")
+    return app
+}
+
+fn fmr_dispatch_contracts(id: i64, ctx: FmrCtx, db: OrmDb) -> CtDispatch !IO !Net !Random !Time {
+    if id == RID_CT_INDEX() { return CtDispatch { handled: 1, out: act_ct_index(ctx, db)? } }
+    if id == RID_CT_CREATE() { return CtDispatch { handled: 1, out: act_ct_create(ctx, db)? } }
+    if id == RID_CT_SHOW() { return CtDispatch { handled: 1, out: act_ct_show(ctx, db)? } }
+    if id == RID_CT_UPDATE() { return CtDispatch { handled: 1, out: act_ct_update(ctx, db)? } }
+    if id == RID_CT_DELETE() { return CtDispatch { handled: 1, out: act_ct_delete(ctx, db)? } }
+    if id == RID_CT_STATUS() { return CtDispatch { handled: 1, out: act_ct_status(ctx, db)? } }
+    if id == RID_CT_SKIP() { return CtDispatch { handled: 1, out: act_ct_skip_month(ctx, db)? } }
+    if id == RID_CT_UNSKIP() { return CtDispatch { handled: 1, out: act_ct_unskip_month(ctx, db)? } }
+    if id == RID_CT_INVOICE_MONTH() { return CtDispatch { handled: 1, out: act_ct_invoice_month(ctx, db)? } }
+    if id == RID_CT_INVOICE_ITEM() { return CtDispatch { handled: 1, out: act_ct_invoice_item(ctx, db)? } }
+    if id == RID_CT_ANNEX_ADD() { return CtDispatch { handled: 1, out: act_ct_add_annex(ctx, db)? } }
+    if id == RID_CT_ANNEX_DELETE() { return CtDispatch { handled: 1, out: act_ct_delete_annex(ctx, db)? } }
+    if id == RID_ATT_INDEX() { return CtDispatch { handled: 1, out: act_att_index(ctx, db)? } }
+    if id == RID_ATT_CREATE() { return CtDispatch { handled: 1, out: act_att_create(ctx, db)? } }
+    if id == RID_ATT_DOWNLOAD() { return CtDispatch { handled: 1, out: act_att_download(ctx, db)? } }
+    if id == RID_ATT_DELETE() { return CtDispatch { handled: 1, out: act_att_delete(ctx, db)? } }
+    if id == RID_INVOICES_PAY() { return CtDispatch { handled: 1, out: act_invoice_pay(ctx, db)? } }
+    if id == RID_INVOICES_UNPAY() { return CtDispatch { handled: 1, out: act_invoice_unpay(ctx, db)? } }
+    return CtDispatch { handled: 0, out: fmr_out(fmr_json(200, "{}"), db) }
+}

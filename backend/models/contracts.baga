@@ -1,0 +1,178 @@
+// models/contracts.baga — договори (абонаменти/проекти), анекси, график на
+// плащанията и връзки договор→фактура върху KV (rocksbaga).
+// Порт на Botyaga.Contracts.{Contract,Annex,ScheduleItem,InvoiceLink}.
+
+import "ormbaga/orm.baga"
+import "fmrbaga/jsonx.baga"
+import "kvtime.baga"
+import "payroll_core.baga"
+import "std/str/str.baga"
+
+fn ct_table() -> str { return "contracts" }
+fn ct_annex_table() -> str { return "contract_annexes" }
+fn ct_sched_table() -> str { return "contract_schedule_items" }
+fn ct_link_table() -> str { return "contract_invoices" }
+
+fn ct_ints() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "id")
+    vec_push(v, "company_id")
+    vec_push(v, "counterpart_id")
+    vec_push(v, "billing_day")
+    return v
+}
+
+fn ct_annex_ints() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "id")
+    vec_push(v, "company_id")
+    vec_push(v, "contract_id")
+    return v
+}
+
+fn ct_sched_ints() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "id")
+    vec_push(v, "company_id")
+    vec_push(v, "contract_id")
+    vec_push(v, "position")
+    return v
+}
+
+fn ct_link_ints() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "id")
+    vec_push(v, "company_id")
+    vec_push(v, "contract_id")
+    vec_push(v, "invoice_id")
+    vec_push(v, "schedule_item_id")
+    return v
+}
+
+fn ct_cols() -> Vec<str> {
+    let c: Vec<str> = vec_new()
+    vec_push(c, "id")
+    vec_push(c, "company_id")
+    vec_push(c, "kind")
+    vec_push(c, "number")
+    vec_push(c, "counterpart_id")
+    vec_push(c, "counterpart_name")
+    vec_push(c, "subject")
+    vec_push(c, "amount")
+    vec_push(c, "vat_rate")
+    vec_push(c, "currency")
+    vec_push(c, "start_date")
+    vec_push(c, "end_date")
+    vec_push(c, "billing_day")
+    vec_push(c, "status")
+    vec_push(c, "paused_since")
+    vec_push(c, "notes")
+    vec_push(c, "created_at")
+    return c
+}
+
+fn ct_annex_cols() -> Vec<str> {
+    let c: Vec<str> = vec_new()
+    vec_push(c, "id")
+    vec_push(c, "company_id")
+    vec_push(c, "contract_id")
+    vec_push(c, "number")
+    vec_push(c, "date")
+    vec_push(c, "delta_amount")
+    vec_push(c, "new_total")
+    vec_push(c, "notes")
+    vec_push(c, "created_at")
+    return c
+}
+
+fn ct_sched_cols() -> Vec<str> {
+    let c: Vec<str> = vec_new()
+    vec_push(c, "id")
+    vec_push(c, "company_id")
+    vec_push(c, "contract_id")
+    vec_push(c, "kind")
+    vec_push(c, "description")
+    vec_push(c, "due_date")
+    vec_push(c, "amount")
+    vec_push(c, "position")
+    vec_push(c, "created_at")
+    return c
+}
+
+fn ct_link_cols() -> Vec<str> {
+    let c: Vec<str> = vec_new()
+    vec_push(c, "id")
+    vec_push(c, "company_id")
+    vec_push(c, "contract_id")
+    vec_push(c, "invoice_id")
+    vec_push(c, "month")
+    vec_push(c, "schedule_item_id")
+    vec_push(c, "created_at")
+    return c
+}
+
+fn ct_to_json(q: OrmQuery, row: i64) -> JObj {
+    return pay_row_base(q, row, ct_ints(), vec_new())
+}
+
+fn ct_annex_json(q: OrmQuery, row: i64) -> JObj {
+    return pay_row_base(q, row, ct_annex_ints(), vec_new())
+}
+
+fn ct_sched_json(q: OrmQuery, row: i64) -> JObj {
+    return pay_row_base(q, row, ct_sched_ints(), vec_new())
+}
+
+fn ct_link_json(q: OrmQuery, row: i64) -> JObj {
+    return pay_row_base(q, row, ct_link_ints(), vec_new())
+}
+
+fn ct_find(db: OrmDb, id: i64) -> OrmQuery !IO !Net {
+    return kv_find_star(db, ct_table(), id)?
+}
+
+fn ct_star(db: OrmDb, id: i64) -> OrmQuery !IO !Net {
+    return kv_find_star(db, ct_table(), id)?
+}
+
+fn ct_by_company(db: OrmDb, company_id: i64) -> OrmQuery !IO !Net {
+    return kv_where_order(db, ct_table(), "company_id", int_to_str(company_id), "id", ct_cols())?
+}
+
+fn ct_annex_find(db: OrmDb, id: i64) -> OrmQuery !IO !Net {
+    return kv_find_star(db, ct_annex_table(), id)?
+}
+
+fn ct_annexes_by_contract(db: OrmDb, contract_id: i64) -> OrmQuery !IO !Net {
+    return kv_where_order(db, ct_annex_table(), "contract_id", int_to_str(contract_id), "id", ct_annex_cols())?
+}
+
+fn ct_sched_find(db: OrmDb, id: i64) -> OrmQuery !IO !Net {
+    return kv_find_star(db, ct_sched_table(), id)?
+}
+
+fn ct_sched_by_contract(db: OrmDb, contract_id: i64) -> OrmQuery !IO !Net {
+    return kv_where_order2(db, ct_sched_table(), "contract_id", int_to_str(contract_id), "position", "id", ct_sched_cols())?
+}
+
+fn ct_links_by_company(db: OrmDb, company_id: i64) -> OrmQuery !IO !Net {
+    return kv_where_order(db, ct_link_table(), "company_id", int_to_str(company_id), "id", ct_link_cols())?
+}
+
+fn ct_links_by_contract(db: OrmDb, company_id: i64, contract_id: i64) -> OrmQuery !IO !Net {
+    let a = kv_ix_ids(db, ct_link_table(), "company_id", int_to_str(company_id))?
+    let b = kv_ix_ids(db, ct_link_table(), "contract_id", int_to_str(contract_id))?
+    let ids: Vec<str> = vec_new()
+    let mut i: i64 = 0
+    while i < vec_len(a) {
+        if kv_ids_has(b, vec_get(a, i)) == 1 {
+            vec_push(ids, vec_get(a, i))
+        }
+        i = i + 1
+    }
+    return kv_rows_star(db, ct_link_table(), ids)?
+}
+
+fn ct_link_find(db: OrmDb, id: i64) -> OrmQuery !IO !Net {
+    return kv_find_star(db, ct_link_table(), id)?
+}

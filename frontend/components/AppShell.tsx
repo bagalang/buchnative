@@ -29,6 +29,7 @@ const NAV_ITEMS = [
   { href: "/bank-transactions", key: "nav.bank_transactions" },
   { href: "/bank-matching-rules", key: "nav.bank_rules" },
   { href: "/invoices", key: "nav.invoices" },
+  { href: "/contracts", key: "nav.contracts" },
   { href: "/scan", key: "nav.scan" },
   { href: "/internal-docs", key: "nav.internal_docs" },
   { href: "/production", key: "nav.production" },
