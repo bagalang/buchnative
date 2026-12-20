@@ -1,0 +1,304 @@
+// actions/payroll_timecalc.baga — чиста времева математика за ТРЗ: часове на
+// смяна (нощно сечение 22–06), тотали на график, СИРВ периодно закотвяне и
+// приспадане на отсъствия по насрочени смени. Порт на Botyaga.Payroll.TimeCalc.
+
+import "../models/payroll_extra.baga"
+import "payroll_util.baga"
+import "payroll_dates.baga"
+import "payroll_absgarn.baga"
+import "std/str/str.baga"
+import "bagadecimal/src/decimal.baga"
+import "chronobaga/src/chrono.baga"
+
+struct PayShiftHours {
+    ok: i64,
+    err: str,
+    hours: Decimal,
+    night: Decimal
+}
+
+fn pay_hhmm_digits_ok(s: str) -> i64 {
+    if len(s) == 0 {
+        return 0
+    }
+    return 1
+}
+
+fn pay_hhmm_val(part: str) -> i64 {
+    if part == "" || pay_digits(part) != part {
+        return 0 - 1
+    }
+    return parse_int(part)
+}
+
+fn pay_shift_hours(start_time: str, end_time: str, break_minutes: i64) -> PayShiftHours {
+    let sp = str_split(str_trim(start_time), ":")
+    let ep = str_split(str_trim(end_time), ":")
+    if vec_len(sp) != 2 || vec_len(ep) != 2 {
+        return PayShiftHours { ok: 0, err: "невалиден час (ЧЧ:ММ)", hours: dec_zero(), night: dec_zero() }
+    }
+    let s1 = vec_get(sp, 0)
+    let s2 = vec_get(sp, 1)
+    let e1 = vec_get(ep, 0)
+    let e2 = vec_get(ep, 1)
+    if len(s1) < 1 || len(s1) > 2 || len(s2) != 2 || len(e1) < 1 || len(e1) > 2 || len(e2) != 2 {
+        return PayShiftHours { ok: 0, err: "невалиден час (ЧЧ:ММ)", hours: dec_zero(), night: dec_zero() }
+    }
+    let sh = pay_hhmm_val(s1)
+    let sm = pay_hhmm_val(s2)
+    let eh = pay_hhmm_val(e1)
+    let em = pay_hhmm_val(e2)
+    if sh < 0 || sm < 0 || eh < 0 || em < 0 || sh >= 24 || eh >= 24 || sm >= 60 || em >= 60 {
+        return PayShiftHours { ok: 0, err: "невалиден час (ЧЧ:ММ)", hours: dec_zero(), night: dec_zero() }
+    }
+    let s = sh * 60 + sm
+    let e = eh * 60 + em
+    let mut span = (e - s) % 1440
+    if span < 0 {
+        span = span + 1440
+    }
+    if span == 0 {
+        return PayShiftHours { ok: 0, err: "началото и краят на смяната трябва да са различни", hours: dec_zero(), night: dec_zero() }
+    }
+    if break_minutes < 0 || break_minutes >= span {
+        return PayShiftHours { ok: 0, err: "почивката трябва да е по-малка от продължителността на смяната", hours: dec_zero(), night: dec_zero() }
+    }
+    let work = span - break_minutes
+    // нощно сечение: [1320,1440) и [0,360)
+    let mut night: i64 = 0
+    if e > s {
+        night = pay_night_overlap(s, e)
+    } else {
+        night = pay_night_overlap(s, 1440) + pay_night_overlap(0, e)
+    }
+    let night_min = (night * work * 2 + span) / (2 * span)
+    let hours = pay_ddiv(pay_di(work), pay_di(60))
+    let night_d = pay_ddiv(pay_di(night_min), pay_di(60))
+    let hr = dec_round_dp(hours, 4)
+    let nr = dec_round_dp(night_d, 4)
+    let mut h2 = hours
+    let mut n2 = night_d
+    if hr.ok == 1 {
+        h2 = hr.value
+    }
+    if nr.ok == 1 {
+        n2 = nr.value
+    }
+    return PayShiftHours { ok: 1, err: "", hours: h2, night: n2 }
+}
+
+fn pay_night_overlap(a: i64, b: i64) -> i64 {
+    // прозорци 22:00–24:00 (1320–1440) и 00:00–06:00 (0–360)
+    let mut sum: i64 = 0
+    let o1 = pay_ov(a, b, 1320, 1440)
+    let o2 = pay_ov(a, b, 0, 360)
+    sum = o1 + o2
+    return sum
+}
+
+fn pay_ov(a: i64, b: i64, na: i64, nb: i64) -> i64 {
+    let mut lo = a
+    if na > lo {
+        lo = na
+    }
+    let mut hi = b
+    if nb < hi {
+        hi = nb
+    }
+    if hi > lo {
+        return hi - lo
+    }
+    return 0
+}
+
+fn pay_shift_row(shifts_q: OrmQuery, id: i64) -> i64 {
+    let mut i: i64 = 0
+    while i < orm_nrows(shifts_q) {
+        if orm_cell_by_i64(shifts_q, i, "id") == id {
+            return i
+        }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+struct PayTotals {
+    hours: Decimal,
+    night: Decimal
+}
+
+fn pay_schedule_totals(day_shifts: Vec<i64>, shifts_q: OrmQuery) -> PayTotals {
+    let mut h = dec_zero()
+    let mut n = dec_zero()
+    let mut i: i64 = 0
+    while i < vec_len(day_shifts) {
+        let sid = vec_get(day_shifts, i)
+        if sid > 0 {
+            let r = pay_shift_row(shifts_q, sid)
+            if r >= 0 {
+                h = pay_dadd(h, pay_dec(orm_cell_by(shifts_q, r, "hours")))
+                n = pay_dadd(n, pay_dec(orm_cell_by(shifts_q, r, "night_hours")))
+            }
+        }
+        i = i + 1
+    }
+    return PayTotals { hours: h, night: n }
+}
+
+struct PayPeriodInfo {
+    active: i64,
+    settlement: i64,
+    months: Vec<i64>
+}
+
+fn pay_idx_to_ym(idx: i64) -> i64 {
+    let m = (idx - 1) % 12 + 1
+    let y = (idx - 1) / 12
+    return y * 12 + (m - 1)
+}
+
+fn pay_sirv_period_info(year: i64, month: i64, n: i64, start: str) -> PayPeriodInfo {
+    let out: Vec<i64> = vec_new()
+    if n < 1 || n > 6 {
+        return PayPeriodInfo { active: 0, settlement: 0, months: out }
+    }
+    if pay_ym_ok(str_trim(start)) == 0 {
+        return PayPeriodInfo { active: 0, settlement: 0, months: out }
+    }
+    let ay = parse_int(substr(str_trim(start), 0, 4))
+    let am = parse_int(substr(str_trim(start), 5, 7))
+    let idx = year * 12 + month - (ay * 12 + am)
+    if idx < 0 {
+        return PayPeriodInfo { active: 0, settlement: 0, months: out }
+    }
+    let period = idx / n
+    let pos = idx % n
+    let first = ay * 12 + am + period * n
+    let mut k: i64 = 0
+    while k < n {
+        vec_push(out, pay_idx_to_ym(first + k))
+        k = k + 1
+    }
+    let mut st: i64 = 0
+    if pos == n - 1 {
+        st = 1
+    }
+    return PayPeriodInfo { active: 1, settlement: st, months: out }
+}
+
+struct PayMonthHours {
+    scheduled: Decimal,
+    night_scheduled: Decimal,
+    worked: Decimal,
+    night_worked: Decimal
+}
+
+fn pay_time_reducing_type(t: str) -> i64 {
+    if t == "paid_leave" || t == "unpaid_leave" {
+        return 1
+    }
+    if pay_sick_type(t) == 1 {
+        return 1
+    }
+    return 0
+}
+
+fn pay_absent_day_set(abs_q: OrmQuery, emp_id: i64, year: i64, month: i64, month_start: str, month_end: str) -> Map<i64, i64> {
+    let m: Map<i64, i64> = map_new()
+    let mut i: i64 = 0
+    while i < orm_nrows(abs_q) {
+        if orm_cell_by_i64(abs_q, i, "employee_id") == emp_id {
+            let t = orm_cell_by(abs_q, i, "absence_type")
+            if pay_time_reducing_type(t) == 1 {
+                let sd = orm_cell_by(abs_q, i, "start_date")
+                let ed = orm_cell_by(abs_q, i, "end_date")
+                let sp = dt_parse_iso(sd)
+                let ep = dt_parse_iso(ed)
+                if sp.ok == 1 && ep.ok == 1 {
+                    let mut from = sp.value
+                    if dt_lt(from, sp.value) == 1 {
+                        from = sp.value
+                    }
+                    let ms = dt_parse_iso(month_start)
+                    let me = dt_parse_iso(month_end)
+                    if ms.ok == 1 && me.ok == 1 {
+                        if dt_lt(from, ms.value) == 1 {
+                            from = ms.value
+                        }
+                        let mut to = ep.value
+                        if dt_gt(to, me.value) == 1 {
+                            to = me.value
+                        }
+                        if dt_le(from, to) == 1 {
+                            let mut d = from
+                            while dt_le(d, to) == 1 {
+                                map_set(m, d.day, 1)
+                                let nx = dt_add_days(d, 1)
+                                if nx.ok == 0 {
+                                    d = to
+                                } else {
+                                    d = nx.value
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+    return m
+}
+
+fn pay_time_month_hours(day_shifts: Vec<i64>, shifts_q: OrmQuery, abs_q: OrmQuery, emp_id: i64, year: i64, month: i64, month_start: str, month_end: str) -> PayMonthHours {
+    let tot = pay_schedule_totals(day_shifts, shifts_q)
+    let absent = pay_absent_day_set(abs_q, emp_id, year, month, month_start, month_end)
+    let mut ded = dec_zero()
+    let mut ded_night = dec_zero()
+    let mut i: i64 = 0
+    while i < vec_len(day_shifts) {
+        let sid = vec_get(day_shifts, i)
+        let day = i + 1
+        if sid > 0 && map_has(absent, day) == 1 {
+            let r = pay_shift_row(shifts_q, sid)
+            if r >= 0 {
+                ded = pay_dadd(ded, pay_dec(orm_cell_by(shifts_q, r, "hours")))
+                ded_night = pay_dadd(ded_night, pay_dec(orm_cell_by(shifts_q, r, "night_hours")))
+            }
+        }
+        i = i + 1
+    }
+    let mut worked = pay_dsub(tot.hours, ded)
+    if dec_is_negative(worked) == 1 {
+        worked = dec_zero()
+    }
+    let mut night_worked = pay_dsub(tot.night, ded_night)
+    if dec_is_negative(night_worked) == 1 {
+        night_worked = dec_zero()
+    }
+    return PayMonthHours { scheduled: tot.hours, night_scheduled: tot.night, worked: worked, night_worked: night_worked }
+}
+
+fn pay_sched_day_shifts(sched_map: Map<str, str>, emp_id: i64, year: i64, month: i64) -> Vec<i64> {
+    let key = concat(int_to_str(emp_id), concat(":", concat(int_to_str(year), concat(":", int_to_str(month)))))
+    if map_has(sched_map, key) == 0 {
+        return vec_new()
+    }
+    return pay_json_i64_list(map_get(sched_map, key))
+}
+
+fn pay_days_any_pos(list: Vec<i64>) -> i64 {
+    let mut i: i64 = 0
+    while i < vec_len(list) {
+        if vec_get(list, i) > 0 {
+            return 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+// Всички месечни норми (в часове) по календар × законоустановени часове.
+fn pay_norm_hours(wdmap: Map<str, i64>, year: i64, month: i64, legal_hours: Decimal) -> Decimal {
+    return pay_dmul(pay_di(pay_wd_month(wdmap, year, month)), legal_hours)
+}

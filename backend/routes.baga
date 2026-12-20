@@ -73,6 +73,8 @@ import "jwtbaga/jwt.baga"
 import "std/time/time.baga"
 
 import "routes_rid.baga"
+import "routes_payroll.baga"
+
 
 
 fn fmr_build_app() -> FmrApp !IO {
@@ -290,6 +292,9 @@ fn fmr_build_app() -> FmrApp !IO {
     app = fmr_route_meta(app, "POST", "/v1/fs/formulas/defaults", RID_FS_FORMULAS_DEFAULTS(), "", "fs", 0, "FsFormulaDefaults", "FsFormulaSeed", "200", "")
     app = fmr_route_meta(app, "POST", "/v1/fs/formulas/validate", RID_FS_FORMULAS_VALIDATE(), "", "fs", 0, "FsFormulaValidate", "FsFormulaCheck", "200", "")
     app = fmr_route_meta(app, "POST", "/v1/fs/formulas/clear", RID_FS_FORMULAS_CLEAR(), "", "fs", 0, "FsFormulaClear", "FsFormulaSeed", "200", "")
+
+
+    app = fmr_register_payroll(app)
     return app
 }
 
@@ -529,5 +534,9 @@ fn fmr_dispatch(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Random !Time {
     if id == RID_FS_FORMULAS_DEFAULTS() { return act_fs_formulas_defaults(ctx, db)? }
     if id == RID_FS_FORMULAS_VALIDATE() { return act_fs_formulas_validate(ctx, db)? }
     if id == RID_FS_FORMULAS_CLEAR() { return act_fs_formulas_clear(ctx, db)? }
+    let pd = fmr_dispatch_payroll(id, ctx, db)?
+    if pd.handled == 1 {
+        return pd.out
+    }
     return fmr_out(fmr_500("unhandled route"), db)
 }

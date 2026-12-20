@@ -1,0 +1,389 @@
+// actions/payroll_time.baga — каталог смени и месечни графици по служител.
+// Порт на Botyaga.Payroll.{Shifts,Schedules}.
+
+import "../models/payroll_extra.baga"
+import "payroll_util.baga"
+import "payroll_timecalc.baga"
+import "payroll_rates_core.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/action.baga"
+import "fmrbaga/jsonx.baga"
+import "ormbaga/orm.baga"
+import "std/json/json.baga"
+import "std/str/str.baga"
+
+struct PayShiftBuild {
+    ok: i64,
+    err: str,
+    cols: Vec<str>,
+    vals: Vec<str>
+}
+
+struct PayI64Build {
+    ok: i64,
+    err: str,
+    ids: Vec<i64>
+}
+
+fn act_pay_shifts_index(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let q = pay_shifts_by_company(pc.db, pc.company_id)?
+    if orm_ok_q(q) == 0 {
+        return act_err(orm_db_q(q), 500, orm_err_q(q))
+    }
+    return act_ok(orm_db_q(q), pay_page_rows(ctx, q, pay_shift_ints(), vec_new(), "name", 0, 0))
+}
+
+fn pay_shift_build(doc: JsonDoc, root: i64, baseq: OrmQuery, has_row: i64) -> PayShiftBuild {
+    let mut name = ""
+    let mut st = ""
+    let mut en = ""
+    let mut brk: i64 = 0
+    if has_row == 1 {
+        name = orm_cell_by(baseq, 0, "name")
+        st = orm_cell_by(baseq, 0, "start_time")
+        en = orm_cell_by(baseq, 0, "end_time")
+        brk = orm_cell_by_i64(baseq, 0, "break_minutes")
+    }
+    name = str_trim(pay_s(doc, root, "name", name))
+    st = str_trim(pay_s(doc, root, "start_time", st))
+    en = str_trim(pay_s(doc, root, "end_time", en))
+    brk = pay_int(doc, root, "break_minutes", brk)
+    let cols: Vec<str> = vec_new()
+    let vals: Vec<str> = vec_new()
+    if name == "" {
+        return PayShiftBuild { ok: 0, err: "name: е задължително", cols: cols, vals: vals }
+    }
+    if st == "" {
+        return PayShiftBuild { ok: 0, err: "start_time: е задължително", cols: cols, vals: vals }
+    }
+    if en == "" {
+        return PayShiftBuild { ok: 0, err: "end_time: е задължително", cols: cols, vals: vals }
+    }
+    if brk < 0 {
+        return PayShiftBuild { ok: 0, err: "break_minutes: трябва да е неотрицателно", cols: cols, vals: vals }
+    }
+    let sh = pay_shift_hours(st, en, brk)
+    if sh.ok == 0 {
+        return PayShiftBuild { ok: 0, err: sh.err, cols: cols, vals: vals }
+    }
+    vec_push(cols, "name")
+    vec_push(vals, name)
+    vec_push(cols, "start_time")
+    vec_push(vals, st)
+    vec_push(cols, "end_time")
+    vec_push(vals, en)
+    vec_push(cols, "break_minutes")
+    vec_push(vals, int_to_str(brk))
+    vec_push(cols, "hours")
+    vec_push(vals, pay_qty(sh.hours))
+    vec_push(cols, "night_hours")
+    vec_push(vals, pay_qty(sh.night))
+    return PayShiftBuild { ok: 1, err: "", cols: cols, vals: vals }
+}
+
+fn act_pay_shifts_create(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let rq = pay_req(ctx, pc.db)
+    if rq.ok == 0 {
+        return rq.out
+    }
+    let b = pay_shift_build(rq.doc, rq.root, kv_query_empty(pc.db, vec_new()), 0)
+    if b.ok == 0 {
+        return act_err(pc.db, 422, b.err)
+    }
+    let fc: Vec<str> = vec_new()
+    let fv: Vec<str> = vec_new()
+    vec_push(fc, "company_id")
+    vec_push(fv, int_to_str(pc.company_id))
+    let mut i: i64 = 0
+    while i < vec_len(b.cols) {
+        vec_push(fc, vec_get(b.cols, i))
+        vec_push(fv, vec_get(b.vals, i))
+        i = i + 1
+    }
+    vec_push(fc, "created_at")
+    vec_push(fv, kv_now_iso()?)
+    let ins = pay_insert(pc.db, pay_shifts_table(), fc, fv)?
+    if orm_ok_q(ins) == 0 {
+        return act_err(orm_db_q(ins), 500, "shift insert failed")
+    }
+    let nid = orm_cell_by_i64(ins, 0, "id")
+    let q = pay_find_star(orm_db_q(ins), pay_shifts_table(), nid)?
+    return act_created(orm_db_q(q), pay_shift_json(q, 0))
+}
+
+fn act_pay_shifts_update(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let id = fmr_param_i64(ctx, "id")
+    if id <= 0 {
+        return act_err(pc.db, 400, "invalid id")
+    }
+    let rq = pay_req(ctx, pc.db)
+    if rq.ok == 0 {
+        return rq.out
+    }
+    let q = pay_find_owned(pc.db, pay_shifts_table(), id, pc.company_id)?
+    if orm_ok_q(q) == 0 || orm_nrows(q) < 1 {
+        return act_404(pc.db, "смяната не е намерена")
+    }
+    let b = pay_shift_build(rq.doc, rq.root, q, 1)
+    if b.ok == 0 {
+        return act_err(pc.db, 422, b.err)
+    }
+    let up = pay_update(pc.db, pay_shifts_table(), id, b.cols, b.vals)?
+    if orm_ok(up) == 0 {
+        return act_err(orm_db_exec(up), 500, orm_err_exec(up))
+    }
+    let q2 = pay_find_star(orm_db_exec(up), pay_shifts_table(), id)?
+    return act_ok(orm_db_q(q2), pay_shift_json(q2, 0))
+}
+
+fn act_pay_shifts_delete(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let id = fmr_param_i64(ctx, "id")
+    if id <= 0 {
+        return act_err(pc.db, 400, "invalid id")
+    }
+    let q = pay_find_owned(pc.db, pay_shifts_table(), id, pc.company_id)?
+    if orm_ok_q(q) == 0 || orm_nrows(q) < 1 {
+        return act_404(pc.db, "смяната не е намерена")
+    }
+    let sq = pay_sched_by_company(pc.db, pc.company_id)?
+    if orm_ok_q(sq) == 1 {
+        let mut i: i64 = 0
+        while i < orm_nrows(sq) {
+            let ids = pay_json_i64_list(orm_cell_by(sq, i, "day_shifts"))
+            if pay_ids_has_i64(ids, id) == 1 {
+                return act_err(pc.db, 422, "смяната се ползва в график — първо я премахнете оттам")
+            }
+            i = i + 1
+        }
+    }
+    let del = pay_delete(pc.db, pay_shifts_table(), id)?
+    if orm_ok(del) == 0 {
+        return act_err(orm_db_exec(del), 500, orm_err_exec(del))
+    }
+    return act_no_content(orm_db_exec(del))
+}
+
+fn pay_ids_has_i64(ids: Vec<i64>, id: i64) -> i64 {
+    let mut i: i64 = 0
+    while i < vec_len(ids) {
+        if vec_get(ids, i) == id {
+            return 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+// ── графици ───────────────────────────────────────────────────────────────
+
+fn pay_shift_ids_set(shifts_q: OrmQuery) -> Map<i64, i64> {
+    let m: Map<i64, i64> = map_new()
+    let mut i: i64 = 0
+    while i < orm_nrows(shifts_q) {
+        map_set(m, orm_cell_by_i64(shifts_q, i, "id"), 1)
+        i = i + 1
+    }
+    return m
+}
+
+fn pay_sched_norm(days_list: Vec<i64>, days: i64) -> Vec<i64> {
+    let out: Vec<i64> = vec_new()
+    let mut i: i64 = 0
+    while i < days {
+        if i < vec_len(days_list) {
+            vec_push(out, vec_get(days_list, i))
+        } else {
+            vec_push(out, 0)
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn pay_sched_payload(db: OrmDb, company_id: i64, emp_id: i64, year: i64, month: i64, day_shifts: Vec<i64>) -> JObj !IO !Net {
+    let shifts_q = pay_shifts_by_company(db, company_id)?
+    let tot = pay_schedule_totals(day_shifts, shifts_q)
+    let mut o = jobj_new()
+    o = jobj_i64(o, "employee_id", emp_id)
+    o = jobj_i64(o, "year", year)
+    o = jobj_i64(o, "month", month)
+    o = jobj_raw(o, "day_shifts", pay_i64_list_json(day_shifts))
+    o = jobj_str(o, "scheduled_hours", pay_qty(tot.hours))
+    o = jobj_str(o, "night_hours", pay_qty(tot.night))
+    return o
+}
+
+fn pay_sched_save(db: OrmDb, company_id: i64, emp_id: i64, year: i64, month: i64, day_shifts: Vec<i64>) -> OrmDb !IO !Net !Time {
+    let q = pay_sched_find(db, company_id, emp_id, year, month)?
+    let mut d = orm_db_q(q)
+    if orm_ok_q(q) == 1 && orm_nrows(q) > 0 {
+        let id = orm_cell_by_i64(q, 0, "id")
+        let cols: Vec<str> = vec_new()
+        let vals: Vec<str> = vec_new()
+        vec_push(cols, "day_shifts")
+        vec_push(vals, pay_i64_list_json(day_shifts))
+        let up = pay_update(d, pay_sched_table(), id, cols, vals)?
+        return orm_db_exec(up)
+    }
+    let cols: Vec<str> = vec_new()
+    let vals: Vec<str> = vec_new()
+    vec_push(cols, "company_id")
+    vec_push(vals, int_to_str(company_id))
+    vec_push(cols, "employee_id")
+    vec_push(vals, int_to_str(emp_id))
+    vec_push(cols, "year")
+    vec_push(vals, int_to_str(year))
+    vec_push(cols, "month")
+    vec_push(vals, int_to_str(month))
+    vec_push(cols, "day_shifts")
+    vec_push(vals, pay_i64_list_json(day_shifts))
+    vec_push(cols, "created_at")
+    vec_push(vals, kv_now_iso()?)
+    let ins = pay_insert(d, pay_sched_table(), cols, vals)?
+    return orm_db_q(ins)
+}
+
+fn act_pay_sched_get(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let emp_id = parse_int(fmr_query(ctx, "employee_id"))
+    let year = parse_int(fmr_query(ctx, "year"))
+    let month = parse_int(fmr_query(ctx, "month"))
+    if year < 2000 || year > 2100 || month < 1 || month > 12 {
+        return act_err(pc.db, 422, "Невалиден период.")
+    }
+    let eq = pay_find_owned(pc.db, pay_employees_table(), emp_id, pc.company_id)?
+    if orm_ok_q(eq) == 0 || orm_nrows(eq) < 1 {
+        return act_404(pc.db, "служителят не е намерен")
+    }
+    let days = pay_days_in_month(year, month)
+    let rq = pay_sched_find(pc.db, pc.company_id, emp_id, year, month)?
+    let mut list: Vec<i64> = vec_new()
+    if orm_ok_q(rq) == 1 && orm_nrows(rq) > 0 {
+        list = pay_sched_norm(pay_json_i64_list(orm_cell_by(rq, 0, "day_shifts")), days)
+    } else {
+        list = pay_sched_norm(vec_new(), days)
+    }
+    return act_ok(pc.db, pay_sched_payload(pc.db, pc.company_id, emp_id, year, month, list)?)
+}
+
+fn pay_sched_parse_body(rq: PayReq, shifts_q: OrmQuery, days: i64) -> PayI64Build {
+    let out: Vec<i64> = vec_new()
+    let n = json_get(rq.doc, rq.root, "day_shifts")
+    if n < 0 || json_tag(rq.doc, n) != 5 {
+        return PayI64Build { ok: 0, err: "day_shifts трябва да е списък", ids: out }
+    }
+    let cnt = json_count(rq.doc, n)
+    if cnt != days {
+        return PayI64Build { ok: 0, err: concat("графикът трябва да има ", concat(int_to_str(days), " дни")), ids: out }
+    }
+    let ok_ids = pay_shift_ids_set(shifts_q)
+    let mut i: i64 = 0
+    while i < cnt {
+        let el = json_at(rq.doc, n, i)
+        let t = json_tag(rq.doc, el)
+        let mut sid: i64 = 0 - 1
+        if t == 3 || t == 4 {
+            let raw = json_serialize(rq.doc, el)
+            let mut txt = raw
+            if t == 4 {
+                txt = json_str(rq.doc, el)
+            }
+            if txt != "" && pay_digits(txt) == txt {
+                sid = parse_int(txt)
+            }
+        }
+        if sid < 0 {
+            return PayI64Build { ok: 0, err: "невалидна смяна в графика", ids: out }
+        }
+        if sid > 0 && map_has(ok_ids, sid) == 0 {
+            return PayI64Build { ok: 0, err: "невалидна смяна в графика", ids: out }
+        }
+        vec_push(out, sid)
+        i = i + 1
+    }
+    return PayI64Build { ok: 1, err: "", ids: out }
+}
+
+fn act_pay_sched_save(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let rq = pay_req(ctx, pc.db)
+    if rq.ok == 0 {
+        return rq.out
+    }
+    let emp_id = pay_int(rq.doc, rq.root, "employee_id", 0)
+    let year = pay_int(rq.doc, rq.root, "year", 0)
+    let month = pay_int(rq.doc, rq.root, "month", 0)
+    if year < 2000 || year > 2100 || month < 1 || month > 12 {
+        return act_err(pc.db, 422, "Невалиден период.")
+    }
+    let eq = pay_find_owned(pc.db, pay_employees_table(), emp_id, pc.company_id)?
+    if orm_ok_q(eq) == 0 || orm_nrows(eq) < 1 {
+        return act_404(pc.db, "служителят не е намерен")
+    }
+    let shifts_q = pay_shifts_by_company(pc.db, pc.company_id)?
+    let days = pay_days_in_month(year, month)
+    let pb = pay_sched_parse_body(rq, shifts_q, days)
+    if pb.ok == 0 {
+        return act_err(pc.db, 422, pb.err)
+    }
+    let d = pay_sched_save(pc.db, pc.company_id, emp_id, year, month, pb.ids)?
+    return act_ok(d, pay_sched_payload(d, pc.company_id, emp_id, year, month, pb.ids)?)
+}
+
+fn act_pay_sched_copy(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let rq = pay_req(ctx, pc.db)
+    if rq.ok == 0 {
+        return rq.out
+    }
+    let emp_id = pay_int(rq.doc, rq.root, "employee_id", 0)
+    let year = pay_int(rq.doc, rq.root, "year", 0)
+    let month = pay_int(rq.doc, rq.root, "month", 0)
+    if year < 2000 || year > 2100 || month < 1 || month > 12 {
+        return act_err(pc.db, 422, "Невалиден период.")
+    }
+    let eq = pay_find_owned(pc.db, pay_employees_table(), emp_id, pc.company_id)?
+    if orm_ok_q(eq) == 0 || orm_nrows(eq) < 1 {
+        return act_404(pc.db, "служителят не е намерен")
+    }
+    let mut py = year
+    let mut pm = month - 1
+    if month == 1 {
+        py = year - 1
+        pm = 12
+    }
+    let pq = pay_sched_find(pc.db, pc.company_id, emp_id, py, pm)?
+    if orm_ok_q(pq) == 0 || orm_nrows(pq) < 1 {
+        return act_err(pc.db, 422, "няма график за предходния месец")
+    }
+    let days = pay_days_in_month(year, month)
+    let list = pay_sched_norm(pay_json_i64_list(orm_cell_by(pq, 0, "day_shifts")), days)
+    let d = pay_sched_save(pc.db, pc.company_id, emp_id, year, month, list)?
+    return act_ok(d, pay_sched_payload(d, pc.company_id, emp_id, year, month, list)?)
+}

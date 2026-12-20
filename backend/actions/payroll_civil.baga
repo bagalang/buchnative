@@ -1,0 +1,325 @@
+// actions/payroll_civil.baga — граждански договори: нормативно признати
+// разходи (10%), опционални осигуровки, ДДФЛ 10% и нето.
+// Порт на Botyaga.Payroll.CivilContracts.
+
+import "../models/payroll_extra.baga"
+import "../models/kvtime.baga"
+import "payroll_util.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/action.baga"
+import "fmrbaga/jsonx.baga"
+import "ormbaga/orm.baga"
+import "std/json/json.baga"
+import "std/str/str.baga"
+import "bagadecimal/src/decimal.baga"
+
+struct PayCivilBuild {
+    ok: i64,
+    err: str,
+    cols: Vec<str>,
+    vals: Vec<str>
+}
+
+fn pay_civil_names() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "contract_number")
+    vec_push(v, "contract_date")
+    vec_push(v, "place")
+    vec_push(v, "subject")
+    vec_push(v, "first_name")
+    vec_push(v, "middle_name")
+    vec_push(v, "last_name")
+    vec_push(v, "egn")
+    vec_push(v, "lnch")
+    vec_push(v, "address")
+    vec_push(v, "city")
+    vec_push(v, "phone")
+    vec_push(v, "email")
+    vec_push(v, "iban")
+    vec_push(v, "bank_name")
+    vec_push(v, "activity")
+    vec_push(v, "amount")
+    vec_push(v, "start_date")
+    vec_push(v, "end_date")
+    vec_push(v, "payment_date")
+    vec_push(v, "norm_expenses_pct")
+    vec_push(v, "tax_pct")
+    vec_push(v, "insurance_pct")
+    vec_push(v, "other_deductions")
+    vec_push(v, "notes")
+    return v
+}
+
+fn pay_civil_defs() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    let mut i: i64 = 0
+    while i < 25 {
+        vec_push(v, "")
+        i = i + 1
+    }
+    vec_set(v, 0, "1")
+    vec_set(v, 16, "0")
+    vec_set(v, 20, "10")
+    vec_set(v, 21, "10")
+    vec_set(v, 22, "0")
+    vec_set(v, 23, "0")
+    return v
+}
+
+fn pay_civil_amts() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "amount")
+    vec_push(v, "norm_expenses_pct")
+    vec_push(v, "tax_pct")
+    vec_push(v, "insurance_pct")
+    vec_push(v, "other_deductions")
+    return v
+}
+
+fn pay_civil_dates() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "contract_date")
+    vec_push(v, "start_date")
+    vec_push(v, "end_date")
+    vec_push(v, "payment_date")
+    return v
+}
+
+fn pay_civil_build(doc: JsonDoc, root: i64, baseq: OrmQuery, has_row: i64) -> PayCivilBuild !Time {
+    let names = pay_civil_names()
+    let defs = pay_civil_defs()
+    let amts = pay_civil_amts()
+    let dates = pay_civil_dates()
+    let cols: Vec<str> = vec_new()
+    let vals: Vec<str> = vec_new()
+    let mut i: i64 = 0
+    while i < vec_len(names) {
+        let nm = vec_get(names, i)
+        let mut base = vec_get(defs, i)
+        if has_row == 1 {
+            base = orm_cell_by(baseq, 0, nm)
+        }
+        let mut v = str_trim(pay_s(doc, root, nm, base))
+        if pay_list_has(amts, nm) == 1 {
+            if v == "" {
+                v = "0"
+            }
+            if pay_num_ok(v) == 0 {
+                return PayCivilBuild { ok: 0, err: concat(nm, ": невалидна числова стойност"), cols: cols, vals: vals }
+            }
+        }
+        if pay_list_has(dates, nm) == 1 && pay_date_ok(v) == 0 {
+            return PayCivilBuild { ok: 0, err: concat(nm, ": невалидна дата (ГГГГ-ММ-ДД)"), cols: cols, vals: vals }
+        }
+        vec_push(cols, nm)
+        vec_push(vals, v)
+        i = i + 1
+    }
+    if pay_get_val(cols, vals, "last_name") == "" {
+        return PayCivilBuild { ok: 0, err: "last_name: е задължително", cols: cols, vals: vals }
+    }
+    if dec_is_negative(pay_dec(pay_get_val(cols, vals, "amount"))) == 1 {
+        return PayCivilBuild { ok: 0, err: "amount: сумата не може да е отрицателна", cols: cols, vals: vals }
+    }
+    if pay_get_val(cols, vals, "contract_date") == "" {
+        pay_set_val(cols, vals, "contract_date", kv_today_iso()?)
+    }
+    // clamp на проценти/удръжки
+    if dec_is_negative(pay_dec(pay_get_val(cols, vals, "norm_expenses_pct"))) == 1 {
+        pay_set_val(cols, vals, "norm_expenses_pct", "0")
+    }
+    if dec_is_negative(pay_dec(pay_get_val(cols, vals, "insurance_pct"))) == 1 {
+        pay_set_val(cols, vals, "insurance_pct", "0")
+    }
+    if dec_is_negative(pay_dec(pay_get_val(cols, vals, "other_deductions"))) == 1 {
+        pay_set_val(cols, vals, "other_deductions", "0")
+    }
+    if dec_is_negative(pay_dec(pay_get_val(cols, vals, "tax_pct"))) == 1 {
+        pay_set_val(cols, vals, "tax_pct", "10")
+    }
+    return PayCivilBuild { ok: 1, err: "", cols: cols, vals: vals }
+}
+
+fn pay_civil_calc_json(q: OrmQuery, row: i64) -> JObj {
+    let amount = pay_dec(orm_cell_by(q, row, "amount"))
+    let mut norm = pay_dec(orm_cell_by(q, row, "norm_expenses_pct"))
+    if dec_is_negative(norm) == 1 {
+        norm = dec_zero()
+    }
+    let mut ins_pct = pay_dec(orm_cell_by(q, row, "insurance_pct"))
+    if dec_is_negative(ins_pct) == 1 {
+        ins_pct = dec_zero()
+    }
+    let mut tax_pct = pay_dec(orm_cell_by(q, row, "tax_pct"))
+    if dec_is_negative(tax_pct) == 1 {
+        tax_pct = dec_zero()
+    }
+    let mut other = pay_dec(orm_cell_by(q, row, "other_deductions"))
+    if dec_is_negative(other) == 1 {
+        other = dec_zero()
+    }
+    let norm_exp = pay_r2(pay_ddiv(pay_dmul(amount, norm), pay_hundred()))
+    let insurance = pay_r2(pay_ddiv(pay_dmul(amount, ins_pct), pay_hundred()))
+    let mut taxable = pay_dsub(pay_dsub(amount, norm_exp), insurance)
+    if dec_is_negative(taxable) == 1 {
+        taxable = dec_zero()
+    }
+    let tax_amt = pay_r2(pay_ddiv(pay_dmul(taxable, tax_pct), pay_hundred()))
+    let mut net = pay_dsub(amount, insurance)
+    net = pay_dsub(net, other)
+    net = pay_dsub(net, tax_amt)
+    if dec_is_negative(net) == 1 {
+        net = dec_zero()
+    }
+    let mut o = jobj_new()
+    o = jobj_str(o, "amount", pay_money(amount))
+    o = jobj_str(o, "norm_expenses", pay_money(norm_exp))
+    o = jobj_str(o, "insurance", pay_money(insurance))
+    o = jobj_str(o, "taxable", pay_money(taxable))
+    o = jobj_str(o, "tax", pay_money(tax_amt))
+    o = jobj_str(o, "other_deductions", pay_money(other))
+    o = jobj_str(o, "net", pay_money(net))
+    return o
+}
+
+fn pay_civil_full_json(q: OrmQuery, row: i64) -> JObj {
+    let mut o = pay_civil_json(q, row)
+    o = jobj_str(o, "full_name", pay_emp_full_name(q, row))
+    o = jobj_obj(o, "calc", pay_civil_calc_json(q, row))
+    return o
+}
+
+fn act_pay_civil_index(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let q = pay_civil_by_company(pc.db, pc.company_id)?
+    if orm_ok_q(q) == 0 {
+        return act_err(orm_db_q(q), 500, orm_err_q(q))
+    }
+    let idx = pay_sorted_idx(q, "id", 1, 1)
+    let mut arr = jarr_new()
+    let mut i: i64 = 0
+    while i < vec_len(idx) {
+        arr = jarr_obj(arr, pay_civil_full_json(q, vec_get(idx, i)))
+        i = i + 1
+    }
+    return act_json(orm_db_q(q), 200, jarr_encode(arr))
+}
+
+fn act_pay_civil_create(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let rq = pay_req(ctx, pc.db)
+    if rq.ok == 0 {
+        return rq.out
+    }
+    let b = pay_civil_build(rq.doc, rq.root, kv_query_empty(pc.db, vec_new()), 0)?
+    if b.ok == 0 {
+        return act_err(pc.db, 422, b.err)
+    }
+    let fc: Vec<str> = vec_new()
+    let fv: Vec<str> = vec_new()
+    vec_push(fc, "company_id")
+    vec_push(fv, int_to_str(pc.company_id))
+    let mut i: i64 = 0
+    while i < vec_len(b.cols) {
+        vec_push(fc, vec_get(b.cols, i))
+        vec_push(fv, vec_get(b.vals, i))
+        i = i + 1
+    }
+    vec_push(fc, "is_paid")
+    vec_push(fv, "0")
+    vec_push(fc, "created_at")
+    vec_push(fv, kv_now_iso()?)
+    let ins = pay_insert(pc.db, pay_civil_table(), fc, fv)?
+    if orm_ok_q(ins) == 0 {
+        return act_err(orm_db_q(ins), 500, "civil contract insert failed")
+    }
+    let nid = orm_cell_by_i64(ins, 0, "id")
+    let q = pay_find_star(orm_db_q(ins), pay_civil_table(), nid)?
+    return act_created(orm_db_q(q), pay_civil_full_json(q, 0))
+}
+
+fn act_pay_civil_update(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let id = fmr_param_i64(ctx, "id")
+    if id <= 0 {
+        return act_err(pc.db, 400, "invalid id")
+    }
+    let rq = pay_req(ctx, pc.db)
+    if rq.ok == 0 {
+        return rq.out
+    }
+    let q = pay_find_owned(pc.db, pay_civil_table(), id, pc.company_id)?
+    if orm_ok_q(q) == 0 || orm_nrows(q) < 1 {
+        return act_404(pc.db, "договорът не е намерен")
+    }
+    let b = pay_civil_build(rq.doc, rq.root, q, 1)?
+    if b.ok == 0 {
+        return act_err(pc.db, 422, b.err)
+    }
+    let up = pay_update(pc.db, pay_civil_table(), id, b.cols, b.vals)?
+    if orm_ok(up) == 0 {
+        return act_err(orm_db_exec(up), 500, orm_err_exec(up))
+    }
+    let q2 = pay_find_star(orm_db_exec(up), pay_civil_table(), id)?
+    return act_ok(orm_db_q(q2), pay_civil_full_json(q2, 0))
+}
+
+fn act_pay_civil_delete(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let id = fmr_param_i64(ctx, "id")
+    if id <= 0 {
+        return act_err(pc.db, 400, "invalid id")
+    }
+    let q = pay_find_owned(pc.db, pay_civil_table(), id, pc.company_id)?
+    if orm_ok_q(q) == 0 || orm_nrows(q) < 1 {
+        return act_404(pc.db, "договорът не е намерен")
+    }
+    let del = pay_delete(pc.db, pay_civil_table(), id)?
+    if orm_ok(del) == 0 {
+        return act_err(orm_db_exec(del), 500, orm_err_exec(del))
+    }
+    return act_no_content(orm_db_exec(del))
+}
+
+fn act_pay_civil_paid(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let id = fmr_param_i64(ctx, "id")
+    if id <= 0 {
+        return act_err(pc.db, 400, "invalid id")
+    }
+    let rq = pay_req(ctx, pc.db)
+    if rq.ok == 0 {
+        return rq.out
+    }
+    let q = pay_find_owned(pc.db, pay_civil_table(), id, pc.company_id)?
+    if orm_ok_q(q) == 0 || orm_nrows(q) < 1 {
+        return act_404(pc.db, "договорът не е намерен")
+    }
+    let paid = pay_flag(rq.doc, rq.root, "is_paid", 0)
+    let cols: Vec<str> = vec_new()
+    let vals: Vec<str> = vec_new()
+    vec_push(cols, "is_paid")
+    vec_push(vals, int_to_str(paid))
+    let up = pay_update(pc.db, pay_civil_table(), id, cols, vals)?
+    if orm_ok(up) == 0 {
+        return act_err(orm_db_exec(up), 500, orm_err_exec(up))
+    }
+    let q2 = pay_find_star(orm_db_exec(up), pay_civil_table(), id)?
+    return act_ok(orm_db_q(q2), pay_civil_full_json(q2, 0))
+}

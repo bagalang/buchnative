@@ -1,0 +1,400 @@
+// actions/payroll_people.baga — ТРЗ служители и историческо досие (договор,
+// анекси, споразумения). Порт на Botyaga.Payroll.{Employees,Terms}.
+
+import "../models/payroll_core.baga"
+import "payroll_util.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/action.baga"
+import "fmrbaga/jsonx.baga"
+import "ormbaga/orm.baga"
+import "std/json/json.baga"
+import "std/str/str.baga"
+
+struct PayEmpBuild {
+    ok: i64,
+    err: str,
+    cols: Vec<str>,
+    vals: Vec<str>
+}
+
+fn pay_emp_names() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "employee_number")
+    vec_push(v, "first_name")
+    vec_push(v, "middle_name")
+    vec_push(v, "last_name")
+    vec_push(v, "egn")
+    vec_push(v, "lnch")
+    vec_push(v, "birth_date")
+    vec_push(v, "gender")
+    vec_push(v, "phone")
+    vec_push(v, "email")
+    vec_push(v, "address")
+    vec_push(v, "city")
+    vec_push(v, "iban")
+    vec_push(v, "bank_name")
+    vec_push(v, "position")
+    vec_push(v, "department")
+    vec_push(v, "hire_date")
+    vec_push(v, "dismissal_date")
+    vec_push(v, "contract_number")
+    vec_push(v, "contract_date")
+    vec_push(v, "insurance_category")
+    vec_push(v, "self_coverage")
+    vec_push(v, "base_salary")
+    vec_push(v, "work_hours_day")
+    vec_push(v, "tax_allowance")
+    vec_push(v, "other_deductions")
+    vec_push(v, "service_years")
+    vec_push(v, "service_date")
+    vec_push(v, "seniority_rate")
+    vec_push(v, "notes")
+    vec_push(v, "etz_employ_type")
+    vec_push(v, "etz_contract_type")
+    vec_push(v, "nkpd_code")
+    vec_push(v, "kid_code")
+    vec_push(v, "ekatte_code")
+    vec_push(v, "etz_work_time_code")
+    vec_push(v, "etz_end_reason")
+    vec_push(v, "etz_term_date")
+    vec_push(v, "etz_change_date")
+    vec_push(v, "etz_entry_date")
+    vec_push(v, "etz_change_no")
+    vec_push(v, "etz_experience")
+    vec_push(v, "etz_no_experience")
+    vec_push(v, "etz_code_position")
+    vec_push(v, "etz_comm_code")
+    vec_push(v, "etz_rank")
+    vec_push(v, "etz_compensation_222")
+    vec_push(v, "etz_compensation_106")
+    vec_push(v, "labor_category")
+    vec_push(v, "pay_type")
+    vec_push(v, "sirv_start")
+    return v
+}
+
+fn pay_emp_defs() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "third")
+    vec_push(v, "all_risks")
+    vec_push(v, "0")
+    vec_push(v, "8")
+    vec_push(v, "0")
+    vec_push(v, "0")
+    vec_push(v, "0")
+    vec_push(v, "")
+    vec_push(v, "0.6")
+    vec_push(v, "")
+    vec_push(v, "01")
+    vec_push(v, "001")
+    vec_push(v, "")
+    vec_push(v, "0000")
+    vec_push(v, "00000")
+    vec_push(v, "1")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "0")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "time")
+    vec_push(v, "")
+    return v
+}
+
+fn pay_emp_amts() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "base_salary")
+    vec_push(v, "work_hours_day")
+    vec_push(v, "tax_allowance")
+    vec_push(v, "other_deductions")
+    vec_push(v, "service_years")
+    vec_push(v, "seniority_rate")
+    return v
+}
+
+fn pay_emp_dates() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "birth_date")
+    vec_push(v, "hire_date")
+    vec_push(v, "dismissal_date")
+    vec_push(v, "contract_date")
+    vec_push(v, "service_date")
+    vec_push(v, "etz_term_date")
+    vec_push(v, "etz_change_date")
+    vec_push(v, "etz_entry_date")
+    vec_push(v, "etz_compensation_222")
+    vec_push(v, "etz_compensation_106")
+    return v
+}
+
+fn pay_emp_build(db: OrmDb, company_id: i64, doc: JsonDoc, root: i64, baseq: OrmQuery, has_row: i64) -> PayEmpBuild !IO !Net {
+    let names = pay_emp_names()
+    let defs = pay_emp_defs()
+    let amts = pay_emp_amts()
+    let dates = pay_emp_dates()
+    let cols: Vec<str> = vec_new()
+    let vals: Vec<str> = vec_new()
+    let mut i: i64 = 0
+    while i < vec_len(names) {
+        let nm = vec_get(names, i)
+        let mut base = vec_get(defs, i)
+        if has_row == 1 {
+            base = orm_cell_by(baseq, 0, nm)
+        }
+        let mut v = str_trim(pay_s(doc, root, nm, base))
+        if pay_list_has(amts, nm) == 1 {
+            if v == "" && nm == "work_hours_day" {
+                v = "8"
+            }
+            if v == "" && nm == "seniority_rate" {
+                v = "0.6"
+            }
+            if v == "" {
+                v = "0"
+            }
+            if pay_num_ok(v) == 0 {
+                return PayEmpBuild { ok: 0, err: concat(nm, ": невалидна числова стойност"), cols: cols, vals: vals }
+            }
+        }
+        if pay_list_has(dates, nm) == 1 && pay_date_ok(v) == 0 {
+            return PayEmpBuild { ok: 0, err: concat(nm, ": невалидна дата (ГГГГ-ММ-ДД)"), cols: cols, vals: vals }
+        }
+        if nm == "insurance_category" {
+            v = pay_cat_norm(v)
+        }
+        if nm == "pay_type" && v != "piece" {
+            v = "time"
+        }
+        vec_push(cols, nm)
+        vec_push(vals, v)
+        i = i + 1
+    }
+    if pay_get_val(cols, vals, "first_name") == "" {
+        return PayEmpBuild { ok: 0, err: "first_name: е задължително", cols: cols, vals: vals }
+    }
+    if pay_get_val(cols, vals, "last_name") == "" {
+        return PayEmpBuild { ok: 0, err: "last_name: е задължително", cols: cols, vals: vals }
+    }
+    let sirv_start = pay_get_val(cols, vals, "sirv_start")
+    if sirv_start != "" && pay_ym_ok(sirv_start) == 0 {
+        return PayEmpBuild { ok: 0, err: "sirv_start: трябва да е ГГГГ-ММ", cols: cols, vals: vals }
+    }
+    let mut pos_id = pay_int(doc, root, "position_id", 0)
+    let mut active: i64 = 1
+    let mut vac: i64 = 20
+    let mut used: i64 = 0
+    let mut sirv: i64 = 0
+    if has_row == 1 {
+        pos_id = pay_int(doc, root, "position_id", orm_cell_by_i64(baseq, 0, "position_id"))
+        active = orm_cell_by_i64(baseq, 0, "is_active")
+        vac = orm_cell_by_i64(baseq, 0, "etz_vacation_days")
+        used = orm_cell_by_i64(baseq, 0, "etz_used_vacation")
+        sirv = orm_cell_by_i64(baseq, 0, "sirv_months")
+    }
+    active = pay_flag(doc, root, "is_active", active)
+    vac = pay_int(doc, root, "etz_vacation_days", vac)
+    used = pay_int(doc, root, "etz_used_vacation", used)
+    sirv = pay_int(doc, root, "sirv_months", sirv)
+    if sirv < 0 || sirv > 6 {
+        return PayEmpBuild { ok: 0, err: "sirv_months: трябва да е между 0 и 6", cols: cols, vals: vals }
+    }
+    if pos_id > 0 {
+        let pq = pay_find_owned(db, pay_positions_table(), pos_id, company_id)?
+        if orm_ok_q(pq) == 0 || orm_nrows(pq) < 1 {
+            return PayEmpBuild { ok: 0, err: "position_id: невалидна длъжност", cols: cols, vals: vals }
+        }
+        pay_set_val(cols, vals, "position", orm_cell_by(pq, 0, "name"))
+    }
+    vec_push(cols, "position_id")
+    vec_push(vals, int_to_str(pos_id))
+    vec_push(cols, "is_active")
+    vec_push(vals, int_to_str(active))
+    vec_push(cols, "etz_vacation_days")
+    vec_push(vals, int_to_str(vac))
+    vec_push(cols, "etz_used_vacation")
+    vec_push(vals, int_to_str(used))
+    vec_push(cols, "sirv_months")
+    vec_push(vals, int_to_str(sirv))
+    return PayEmpBuild { ok: 1, err: "", cols: cols, vals: vals }
+}
+
+fn act_pay_employees_index(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let q = pay_employees_by_company(pc.db, pc.company_id)?
+    if orm_ok_q(q) == 0 {
+        return act_err(orm_db_q(q), 500, orm_err_q(q))
+    }
+    let idx = pay_sorted_idx(q, "employee_number", 0, 0)
+    let n = vec_len(idx)
+    let pg = act_page(ctx, 50, 500)
+    let mut off = pg.offset
+    if off < 0 {
+        off = 0
+    }
+    if off > n {
+        off = n
+    }
+    let mut arr = jarr_new()
+    let mut i = off
+    let mut cnt: i64 = 0
+    while i < n && cnt < pg.limit {
+        arr = jarr_obj(arr, pay_employee_json(q, vec_get(idx, i)))
+        cnt = cnt + 1
+        i = i + 1
+    }
+    let mut o = jobj_new()
+    o = jobj_raw(o, "items", jarr_encode(arr))
+    o = jobj_i64(o, "count", cnt)
+    o = jobj_i64(o, "total", n)
+    o = jobj_i64(o, "limit", pg.limit)
+    o = jobj_i64(o, "offset", off)
+    let mut more: i64 = 0
+    if off + cnt < n {
+        more = 1
+    }
+    o = jobj_bool(o, "has_more", more)
+    return act_ok(orm_db_q(q), o)
+}
+
+fn pay_emp_to_json_full(q: OrmQuery, row: i64) -> JObj {
+    return pay_employee_json(q, row)
+}
+
+fn act_pay_employees_create(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let rq = pay_req(ctx, pc.db)
+    if rq.ok == 0 {
+        return rq.out
+    }
+    let b = pay_emp_build(pc.db, pc.company_id, rq.doc, rq.root, kv_query_empty(pc.db, vec_new()), 0)?
+    if b.ok == 0 {
+        return act_err(pc.db, 422, b.err)
+    }
+    let cols = b.cols
+    let vals = b.vals
+    // company_id първа
+    let fc: Vec<str> = vec_new()
+    let fv: Vec<str> = vec_new()
+    vec_push(fc, "company_id")
+    vec_push(fv, int_to_str(pc.company_id))
+    let mut i: i64 = 0
+    while i < vec_len(cols) {
+        vec_push(fc, vec_get(cols, i))
+        vec_push(fv, vec_get(vals, i))
+        i = i + 1
+    }
+    vec_push(fc, "created_at")
+    vec_push(fv, kv_now_iso()?)
+    let ins = pay_insert(pc.db, pay_employees_table(), fc, fv)?
+    if orm_ok_q(ins) == 0 || orm_nrows(ins) < 1 {
+        return act_err(orm_db_q(ins), 500, "employee insert failed")
+    }
+    let nid = orm_cell_by_i64(ins, 0, "id")
+    let q = pay_find_star(orm_db_q(ins), pay_employees_table(), nid)?
+    if orm_ok_q(q) == 0 || orm_nrows(q) < 1 {
+        return act_err(orm_db_q(q), 500, "employee missing after create")
+    }
+    return act_created(orm_db_q(q), pay_emp_to_json_full(q, 0))
+}
+
+fn act_pay_employees_update(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let id = fmr_param_i64(ctx, "id")
+    if id <= 0 {
+        return act_err(pc.db, 400, "invalid id")
+    }
+    let rq = pay_req(ctx, pc.db)
+    if rq.ok == 0 {
+        return rq.out
+    }
+    let q = pay_find_owned(pc.db, pay_employees_table(), id, pc.company_id)?
+    if orm_ok_q(q) == 0 || orm_nrows(q) < 1 {
+        return act_404(pc.db, "служителят не е намерен")
+    }
+    let b = pay_emp_build(pc.db, pc.company_id, rq.doc, rq.root, q, 1)?
+    if b.ok == 0 {
+        return act_err(pc.db, 422, b.err)
+    }
+    let up = pay_update(pc.db, pay_employees_table(), id, b.cols, b.vals)?
+    if orm_ok(up) == 0 {
+        return act_err(orm_db_exec(up), 500, orm_err_exec(up))
+    }
+    let q2 = pay_find_star(orm_db_exec(up), pay_employees_table(), id)?
+    if orm_ok_q(q2) == 0 || orm_nrows(q2) < 1 {
+        return act_404(orm_db_q(q2), "служителят не е намерен")
+    }
+    return act_ok(orm_db_q(q2), pay_emp_to_json_full(q2, 0))
+}
+
+fn act_pay_employees_delete(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let id = fmr_param_i64(ctx, "id")
+    if id <= 0 {
+        return act_err(pc.db, 400, "invalid id")
+    }
+    let q = pay_find_owned(pc.db, pay_employees_table(), id, pc.company_id)?
+    if orm_ok_q(q) == 0 || orm_nrows(q) < 1 {
+        return act_404(pc.db, "служителят не е намерен")
+    }
+    let eid = int_to_str(id)
+    let mut d = pc.db
+    let d1 = pay_delete_where(d, pay_terms_table(), "employee_id", eid)?
+    d = orm_db_exec(d1)
+    let d2 = pay_delete_where(d, "payroll_absences", "employee_id", eid)?
+    d = orm_db_exec(d2)
+    let d3 = pay_delete_where(d, "payroll_adjustments", "employee_id", eid)?
+    d = orm_db_exec(d3)
+    let d4 = pay_delete_where(d, "payroll_garnishments", "employee_id", eid)?
+    d = orm_db_exec(d4)
+    let d5 = pay_delete_where(d, "payroll_schedules", "employee_id", eid)?
+    d = orm_db_exec(d5)
+    let d6 = pay_delete_where(d, "payroll_piece_cards", "employee_id", eid)?
+    d = orm_db_exec(d6)
+    let del = pay_delete(d, pay_employees_table(), id)?
+    if orm_ok(del) == 0 {
+        return act_err(orm_db_exec(del), 500, orm_err_exec(del))
+    }
+    return act_no_content(orm_db_exec(del))
+}
+

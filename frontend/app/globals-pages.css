@@ -584,3 +584,49 @@
     box-shadow: none;
   }
 }
+
+/* ТРЗ: работен календар */
+.row-active {
+  background: var(--primary-soft);
+}
+
+.cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+  max-width: 560px;
+}
+
+.cal-head {
+  font-weight: 600;
+  font-size: 12px;
+  text-align: center;
+  color: var(--text-muted);
+  padding: 4px 0;
+}
+
+.cal-day {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px 0;
+  text-align: center;
+  cursor: pointer;
+  font-size: 13px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.cal-work {
+  background: var(--primary-soft);
+}
+
+.cal-rest {
+  background: var(--surface-2);
+  color: var(--text-muted);
+}
+
+.cal-holiday {
+  background: var(--success-soft);
+  color: var(--success);
+  font-weight: 600;
+}

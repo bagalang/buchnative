@@ -1,0 +1,525 @@
+// actions/payroll_decls.baga — общо зареждане за НАП/НОИ експорти, преглед
+// преди експорт, Декларация 1 (53 полета/лице) и уникални имена за НОИ.
+// Порт на Botyaga.Payroll.Declarations (+ D1).
+
+import "../models/payroll_pay.baga"
+import "../models/company.baga"
+import "payroll_util.baga"
+import "payroll_rates.baga"
+import "payroll_dates.baga"
+import "payroll_fmt.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/action.baga"
+import "fmrbaga/jsonx.baga"
+import "ormbaga/orm.baga"
+import "std/json/json.baga"
+import "std/str/str.baga"
+import "std/bytes/bytes.baga"
+import "bagadecimal/src/decimal.baga"
+import "chronobaga/src/chrono.baga"
+import "httpdbaga/http.baga"
+
+struct PayDeclData {
+    ok: i64,
+    status: i64,
+    err: str,
+    db: OrmDb,
+    runq: OrmQuery,
+    resq: OrmQuery,
+    empq: OrmQuery,
+    posq: OrmQuery,
+    companyq: OrmQuery,
+    has_company: i64,
+    eik: str,
+    company_id: i64
+}
+
+fn pay_decl_err(db: OrmDb, status: i64, err: str) -> PayDeclData {
+    return PayDeclData {
+        ok: 0, status: status, err: err, db: db,
+        runq: kv_query_empty(db, vec_new()), resq: kv_query_empty(db, vec_new()),
+        empq: kv_query_empty(db, vec_new()), posq: kv_query_empty(db, vec_new()),
+        companyq: kv_query_empty(db, vec_new()), has_company: 0, eik: "", company_id: 0
+    }
+}
+
+fn pay_decl_company_field(companyq: OrmQuery, has_company: i64, name: str) -> str {
+    if has_company == 1 {
+        return orm_cell_by(companyq, 0, name)
+    }
+    return ""
+}
+
+fn pay_decl_load(db: OrmDb, company_id: i64, year: i64, month: i64) -> PayDeclData !IO !Net {
+    let runq = pay_run_find_month(db, company_id, year, month)?
+    if orm_ok_q(runq) == 0 {
+        return pay_decl_err(orm_db_q(runq), 500, orm_err_q(runq))
+    }
+    if orm_nrows(runq) < 1 {
+        return pay_decl_err(orm_db_q(runq), 404, "няма изчисление за този месец")
+    }
+    let rid = orm_cell_by_i64(runq, 0, "id")
+    let resq = pay_res_by_run(orm_db_q(runq), rid)?
+    if orm_ok_q(resq) == 0 {
+        return pay_decl_err(orm_db_q(resq), 500, orm_err_q(resq))
+    }
+    if orm_nrows(resq) < 1 {
+        return pay_decl_err(orm_db_q(resq), 422, "изчислението няма резултати")
+    }
+    let empq = pay_employees_by_company(orm_db_q(resq), company_id)?
+    if orm_ok_q(empq) == 0 {
+        return pay_decl_err(orm_db_q(empq), 500, orm_err_q(empq))
+    }
+    let posq = pay_positions_by_company(orm_db_q(empq), company_id)?
+    if orm_ok_q(posq) == 0 {
+        return pay_decl_err(orm_db_q(posq), 500, orm_err_q(posq))
+    }
+    let companyq = company_find(orm_db_q(posq), company_id)?
+    if orm_ok_q(companyq) == 0 {
+        return pay_decl_err(orm_db_q(companyq), 500, orm_err_q(companyq))
+    }
+    let mut has_comp: i64 = 0
+    if orm_nrows(companyq) > 0 {
+        has_comp = 1
+    }
+    let d = orm_db_q(companyq)
+    let cfg_eik = str_trim(pay_cfg_str(d, company_id, "eik")?)
+    let mut raw = cfg_eik
+    if raw == "" && has_comp {
+        raw = orm_cell_by(companyq, 0, "eik")
+    }
+    let eik = pay_digits(raw)
+    return PayDeclData {
+        ok: 1, status: 200, err: "", db: d,
+        runq: runq, resq: resq, empq: empq, posq: posq,
+        companyq: companyq, has_company: has_comp,
+        eik: eik, company_id: company_id
+    }
+}
+
+fn pay_decl_emp_row(empq: OrmQuery, emp_id: i64) -> i64 {
+    let mut i: i64 = 0
+    while i < orm_nrows(empq) {
+        if orm_cell_by_i64(empq, i, "id") == emp_id {
+            return i
+        }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+fn pay_decl_pos_row(posq: OrmQuery, pos_id: i64) -> i64 {
+    if pos_id <= 0 {
+        return 0 - 1
+    }
+    let mut i: i64 = 0
+    while i < orm_nrows(posq) {
+        if orm_cell_by_i64(posq, i, "id") == pos_id {
+            return i
+        }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+fn pay_decl_insurance_code(empq: OrmQuery, row: i64) -> str {
+    if row < 0 {
+        return "01"
+    }
+    return pay_cat_code(orm_cell_by(empq, row, "insurance_category"))
+}
+
+fn pay_decl_dev_eik(d: OrmDb, company_id: i64, eik: str) -> str !IO !Net {
+    let sw = pay_digits(pay_cfg_str(d, company_id, "software_eik")?)
+    if len(sw) >= 9 && len(sw) <= 13 {
+        return sw
+    }
+    return eik
+}
+
+// Преглед преди експорт: лица, валидност, проблеми.
+fn act_pay_decl_overview(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let year = fmr_param_i64(ctx, "year")
+    let month = fmr_param_i64(ctx, "month")
+    let data = pay_decl_load(pc.db, pc.company_id, year, month)?
+    if data.ok == 0 {
+        if data.status == 404 {
+            let mut o = jobj_new()
+            o = jobj_bool(o, "has_run", 0)
+            o = jobj_bool(o, "has_eik", 0)
+            o = jobj_arr(o, "persons", jarr_new())
+            o = jobj_i64(o, "count", 0)
+            o = jobj_i64(o, "valid_count", 0)
+            let mut issues = jarr_new()
+            issues = jarr_str(issues, "Няма изчисление за този месец.")
+            o = jobj_arr(o, "issues", issues)
+            return act_ok(data.db, o)
+        }
+        return act_err(data.db, data.status, data.err)
+    }
+    let run_status = orm_cell_by(data.runq, 0, "status")
+    let has_eik = pay_eik_valid(data.eik)
+    let mut persons = jarr_new()
+    let mut issues = jarr_new()
+    let mut count: i64 = 0
+    let mut valid_count: i64 = 0
+    let mut i: i64 = 0
+    while i < orm_nrows(data.resq) {
+        let emp_id = orm_cell_by_i64(data.resq, i, "employee_id")
+        let er = pay_decl_emp_row(data.empq, emp_id)
+        let mut valid: i64 = 1
+        let mut p_issues = jarr_new()
+        let mut idnum = ""
+        if er < 0 {
+            valid = 0
+            p_issues = jarr_str(p_issues, "Липсващ служител.")
+        } else {
+            let pid = pay_person_id_exact(orm_cell_by(data.empq, er, "egn"), orm_cell_by(data.empq, er, "lnch"))
+            if pid.ok == 0 {
+                valid = 0
+                p_issues = jarr_str(p_issues, "Липсва валидно ЕГН/ЛНЧ (10 цифри).")
+            } else {
+                idnum = pid.number
+            }
+        }
+        let mut p = jobj_new()
+        p = jobj_i64(p, "employee_id", emp_id)
+        p = jobj_str(p, "name", orm_cell_by(data.resq, i, "employee_name"))
+        p = jobj_str(p, "egn", idnum)
+        p = jobj_str(p, "insurance_code", pay_decl_insurance_code(data.empq, er))
+        p = jobj_str(p, "gross", orm_cell_by(data.resq, i, "gross_pay"))
+        p = jobj_str(p, "employee_insurance", orm_cell_by(data.resq, i, "employee_insurance"))
+        p = jobj_str(p, "income_tax", orm_cell_by(data.resq, i, "income_tax"))
+        p = jobj_bool(p, "valid", valid)
+        p = jobj_arr(p, "issues", p_issues)
+        persons = jarr_obj(persons, p)
+        count = count + 1
+        if valid == 1 {
+            valid_count = valid_count + 1
+        }
+        i = i + 1
+    }
+    if has_eik == 0 {
+        issues = jarr_str(issues, "Липсва валиден ЕИК на фирмата.")
+    }
+    if valid_count < count {
+        issues = jarr_str(issues, concat(int_to_str(count - valid_count), concat(" от ", concat(int_to_str(count), " лица имат нередовни данни."))))
+    }
+    let mut o = jobj_new()
+    o = jobj_bool(o, "has_run", 1)
+    o = jobj_str(o, "run_status", run_status)
+    o = jobj_str(o, "eik", data.eik)
+    o = jobj_bool(o, "has_eik", has_eik)
+    o = jobj_arr(o, "persons", persons)
+    o = jobj_i64(o, "count", count)
+    o = jobj_i64(o, "valid_count", valid_count)
+    o = jobj_arr(o, "issues", issues)
+    return act_ok(data.db, o)
+}
+
+fn pay_csv(parts: Vec<str>) -> str {
+    return str_join(parts, ",")
+}
+
+fn pay_clampi(v: i64, lo: i64, hi: i64) -> i64 {
+    let mut x = v
+    if x < lo {
+        x = lo
+    }
+    if x > hi {
+        x = hi
+    }
+    return x
+}
+
+fn pay_first_char(s: str) -> str {
+    if s == "" {
+        return ""
+    }
+    let cp = str_codepoint_at(s, 0)
+    if cp < 0 {
+        return ""
+    }
+    return str_from_codepoint(cp)
+}
+
+fn pay_d1_hours(primary: str, fallback: str) -> i64 {
+    let mut v = pay_dec(primary)
+    if dec_gt(v, dec_zero()) == 0 {
+        v = pay_dec(fallback)
+    }
+    return pay_clampi(pay_dround_i(v), 0, 9)
+}
+
+fn pay_zero_hours_code(code: i64) -> i64 {
+    if code == 9 || code == 10 || code == 12 || code == 13 || code == 14 || code == 15 {
+        return 1
+    }
+    if code == 22 || code == 41 || code == 71 || code == 82 || code == 86 || code == 87 {
+        return 1
+    }
+    if code == 88 || code == 89 || code == 91 || code == 92 || code == 96 {
+        return 1
+    }
+    return 0
+}
+
+fn pay_labor_category(empq: OrmQuery, row: i64) -> str {
+    let lc = str_trim(orm_cell_by(empq, row, "labor_category"))
+    if lc != "" {
+        return lc
+    }
+    let cat = orm_cell_by(empq, row, "insurance_category")
+    if cat == "first" {
+        return "1"
+    }
+    if cat == "second" {
+        return "2"
+    }
+    if cat == "self_insured" {
+        return "0"
+    }
+    if cat == "manager" {
+        return "1"
+    }
+    return "7"
+}
+
+fn pay_day_in_month(iso: str, year: i64, month: i64) -> str {
+    let p = dt_parse_iso(str_trim(iso))
+    if p.ok == 1 && p.value.year == year && p.value.month == month {
+        return int_to_str(p.value.day)
+    }
+    return "0"
+}
+
+fn pay_pct_diff_str(a: str, b: str) -> str {
+    let mut d = pay_dsub(pay_dec(a), pay_dec(b))
+    if dec_is_negative(d) == 1 {
+        d = dec_zero()
+    }
+    return pay_decl_num(d)
+}
+
+fn pay_d1_record(data: PayDeclData, resq: OrmQuery, row: i64, dev: str) -> str !IO !Net {
+    let year = orm_cell_by_i64(data.runq, 0, "year")
+    let month = orm_cell_by_i64(data.runq, 0, "month")
+    let emp_id = orm_cell_by_i64(resq, row, "employee_id")
+    let er = pay_decl_emp_row(data.empq, emp_id)
+    let pid = pay_person_id_exact(orm_cell_by(data.empq, er, "egn"), orm_cell_by(data.empq, er, "lnch"))
+    let pos_id = orm_cell_by_i64(data.empq, er, "position_id")
+    let pr = pay_decl_pos_row(data.posq, pos_id)
+    let mut pos_nkpd = ""
+    let mut pos_kid = ""
+    let mut pos_rown = 0
+    let mut pos_hrs = ""
+    if pr >= 0 {
+        pos_nkpd = orm_cell_by(data.posq, pr, "nkpd_code")
+        pos_kid = orm_cell_by(data.posq, pr, "kid_code")
+        pos_rown = orm_cell_by_i64(data.posq, pr, "row_no")
+        pos_hrs = orm_cell_by(data.posq, pr, "legal_work_hours")
+    }
+    let cfg_kid = pay_cfg_str(data.db, data.company_id, "kid_code")?
+    let mut main_no: i64 = 1
+    let sq = pay_settings_by_company(data.db, data.company_id)?
+    if orm_ok_q(sq) == 1 && orm_nrows(sq) > 0 {
+        let mn = orm_cell_by_i64(sq, 0, "main_activity_no")
+        if mn > 0 {
+            main_no = mn
+        }
+    }
+    let code = parse_int(pay_cat_code(orm_cell_by(data.empq, er, "insurance_category")))
+    let mut nkpd = orm_cell_by(data.empq, er, "nkpd_code")
+    if pr >= 0 {
+        nkpd = pos_nkpd
+    }
+    let mut kid = cfg_kid
+    if pr >= 0 && pos_kid != "" {
+        kid = pos_kid
+    }
+    let mut row_no = main_no
+    if pr >= 0 && pos_rown > 0 {
+        row_no = pos_rown
+    }
+    let wh = orm_cell_by(data.empq, er, "work_hours_day")
+    let mut ph = wh
+    if dec_gt(pay_dec(pos_hrs), dec_zero()) == 1 {
+        ph = pos_hrs
+    }
+    let daily_hours = pay_d1_hours(wh, ph)
+    let stat_hours = pay_d1_hours(ph, "8")
+    let worked = parse_int(orm_cell_by(resq, row, "worked_days"))
+    let sirv_months = orm_cell_by_i64(data.empq, er, "sirv_months")
+    let mut sirv_code = "0"
+    if sirv_months > 0 {
+        sirv_code = "1"
+    }
+    let day_from = pay_day_in_month(orm_cell_by(data.empq, er, "hire_date"), year, month)
+    let day_to = pay_day_in_month(orm_cell_by(data.empq, er, "dismissal_date"), year, month)
+    let overtime = int_to_str(pay_clampi(pay_dround_i(pay_dec(orm_cell_by(resq, row, "overtime_hours"))), 0, 999))
+    let category = pay_labor_category(data.empq, er)
+    let mut nkpd_out = nkpd
+    if nkpd_out == "" {
+        nkpd_out = "0000"
+    }
+    let mut gross_tz = pay_decl_num_s(orm_cell_by(resq, row, "gross_pay"))
+    if orm_cell_by(data.empq, er, "insurance_category") == "manager" {
+        gross_tz = "0"
+    }
+    let paid_leave = orm_cell_by_i64(resq, row, "paid_leave_days")
+    let unpaid = orm_cell_by_i64(resq, row, "unpaid_days")
+    let sick_nssi = orm_cell_by_i64(resq, row, "sick_nssi_days")
+    let sick_empl = orm_cell_by_i64(resq, row, "sick_employer_days")
+    let zday = pay_zero_hours_code(code)
+    let mut sh = 0
+    let mut dh = 0
+    if zday == 0 {
+        sh = stat_hours
+        dh = daily_hours
+    }
+    let days_token = concat(pay_pad_left0(int_to_str(pay_clampi(worked + paid_leave + sick_nssi + sick_empl + unpaid, 0, 99)), 2), concat(int_to_str(sh), int_to_str(dh)))
+    let worked_hours_total = int_to_str(pay_clampi(pay_dround_i(pay_dmul(pay_di(worked), pay_dec(wh))), 0, 999))
+    let p: Vec<str> = vec_new()
+    vec_push(p, int_to_str(month))
+    vec_push(p, int_to_str(year))
+    vec_push(p, pay_d1_quote(data.eik))
+    vec_push(p, pay_d1_quote(pid.number))
+    vec_push(p, pid.kind)
+    vec_push(p, pay_d1_quote(orm_cell_by(data.empq, er, "last_name")))
+    vec_push(p, pay_d1_quote(concat(pay_first_char(orm_cell_by(data.empq, er, "first_name")), pay_first_char(orm_cell_by(data.empq, er, "middle_name")))))
+    vec_push(p, int_to_str(code))
+    vec_push(p, "0")
+    vec_push(p, "0")
+    vec_push(p, "0")
+    vec_push(p, "0")
+    vec_push(p, sirv_code)
+    vec_push(p, day_from)
+    vec_push(p, day_to)
+    vec_push(p, "0")
+    vec_push(p, "0")
+    vec_push(p, "0")
+    vec_push(p, pay_d1_quote(days_token))
+    vec_push(p, int_to_str(worked + paid_leave))
+    vec_push(p, int_to_str(sick_nssi))
+    vec_push(p, "0")
+    vec_push(p, "0")
+    vec_push(p, int_to_str(unpaid))
+    vec_push(p, int_to_str(sick_empl))
+    vec_push(p, worked_hours_total)
+    vec_push(p, overtime)
+    vec_push(p, category)
+    vec_push(p, pay_d1_quote(kid))
+    vec_push(p, int_to_str(row_no))
+    vec_push(p, pay_d1_quote(nkpd_out))
+    vec_push(p, "0")
+    vec_push(p, "0")
+    vec_push(p, pay_decl_num_s(orm_cell_by(resq, row, "insurance_base")))
+    vec_push(p, pay_pct_diff_str(orm_cell_by(resq, row, "rate_employer_doo_pct"), orm_cell_by(resq, row, "rate_employer_dzpo_pct")))
+    vec_push(p, pay_pct_diff_str(orm_cell_by(resq, row, "rate_employee_doo_pct"), orm_cell_by(resq, row, "rate_employee_dzpo_pct")))
+    vec_push(p, pay_decl_num_s(orm_cell_by(resq, row, "rate_employer_zov_pct")))
+    vec_push(p, pay_decl_num_s(orm_cell_by(resq, row, "rate_employee_zov_pct")))
+    vec_push(p, pay_decl_num_s(orm_cell_by(resq, row, "rate_employer_tzpb_pct")))
+    vec_push(p, "0")
+    vec_push(p, "0")
+    vec_push(p, pay_decl_num_s(orm_cell_by(resq, row, "rate_employer_dzpo_pct")))
+    vec_push(p, pay_decl_num_s(orm_cell_by(resq, row, "rate_employee_dzpo_pct")))
+    vec_push(p, "0")
+    vec_push(p, "0")
+    vec_push(p, gross_tz)
+    vec_push(p, "0")
+    vec_push(p, pay_decl_num_s(orm_cell_by(resq, row, "gross_pay")))
+    vec_push(p, pay_decl_num_s(orm_cell_by(resq, row, "income_tax")))
+    vec_push(p, pay_decl_num_s(orm_cell_by(resq, row, "net_pay")))
+    vec_push(p, "0")
+    vec_push(p, "0")
+    vec_push(p, pay_d1_quote(dev))
+    return pay_csv(p)
+}
+
+// GET /v1/payroll/runs/{year}/{month}/d1
+fn act_pay_d1(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let year = fmr_param_i64(ctx, "year")
+    let month = fmr_param_i64(ctx, "month")
+    let data = pay_decl_load(pc.db, pc.company_id, year, month)?
+    if data.ok == 0 {
+        return act_err(data.db, data.status, data.err)
+    }
+    if pay_eik_valid(data.eik) == 0 {
+        return act_err(data.db, 422, "Липсва валиден ЕИК на фирмата.")
+    }
+    let mut i: i64 = 0
+    while i < orm_nrows(data.resq) {
+        let er = pay_decl_emp_row(data.empq, orm_cell_by_i64(data.resq, i, "employee_id"))
+        if er < 0 {
+            return act_err(data.db, 422, "Има лица без валидно ЕГН/ЛНЧ (10 цифри).")
+        }
+        let pid = pay_person_id_exact(orm_cell_by(data.empq, er, "egn"), orm_cell_by(data.empq, er, "lnch"))
+        if pid.ok == 0 {
+            return act_err(data.db, 422, "Има лица без валидно ЕГН/ЛНЧ (10 цифри).")
+        }
+        i = i + 1
+    }
+    let ts = pay_ts_now_parts()?
+    let dev = pay_decl_dev_eik(data.db, pc.company_id, data.eik)?
+    let lines: Vec<str> = vec_new()
+    i = 0
+    while i < orm_nrows(data.resq) {
+        vec_push(lines, pay_d1_record(data, data.resq, i, dev)?)
+        i = i + 1
+    }
+    let out_bytes = pay_encode_lines(lines)
+    let fname = concat(concat("dec1-", data.eik), concat("-", concat(ts.compact_ts, ".txt")))
+    return pay_file_resp(data.db, out_bytes, "text/plain; charset=windows-1251", fname)
+}
+
+// Уникално име за НОИ: Pril9_DDMMYYYY_n.XML (n расте за деня).
+struct PayExportName {
+    name: str,
+    db: OrmDb
+}
+
+fn pay_next_export_name(db: OrmDb, company_id: i64, kind: str, ref_id: i64) -> PayExportName !IO !Net !Time {
+    let ts = pay_ts_now_parts()?
+    let day = ts.day_compact
+    let q = kv_where_star(db, "payroll_export_files", "company_id", int_to_str(company_id))?
+    let mut mx: i64 = 0
+    let mut i: i64 = 0
+    while i < orm_nrows(q) {
+        if orm_cell_by(q, i, "kind") == kind && orm_cell_by(q, i, "day") == day {
+            let n = orm_cell_by_i64(q, i, "n")
+            if n > mx {
+                mx = n
+            }
+        }
+        i = i + 1
+    }
+    let n = mx + 1
+    let filename = concat(kind, concat("_", concat(day, concat("_", concat(int_to_str(n), ".XML")))))
+    let cols: Vec<str> = vec_new()
+    let vals: Vec<str> = vec_new()
+    vec_push(cols, "company_id")
+    vec_push(vals, int_to_str(company_id))
+    vec_push(cols, "kind")
+    vec_push(vals, kind)
+    vec_push(cols, "day")
+    vec_push(vals, day)
+    vec_push(cols, "n")
+    vec_push(vals, int_to_str(n))
+    vec_push(cols, "ref_id")
+    vec_push(vals, int_to_str(ref_id))
+    vec_push(cols, "filename")
+    vec_push(vals, filename)
+    vec_push(cols, "created_at")
+    vec_push(vals, kv_now_iso()?)
+    let ins = pay_insert(orm_db_q(q), "payroll_export_files", cols, vals)?
+    return PayExportName { name: filename, db: orm_db_q(ins) }
+}

@@ -109,8 +109,20 @@ async function request<T>(
   return data as T;
 }
 
+function withQuery(path: string, query?: Record<string, string | number | undefined>): string {
+  if (!query) return path;
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(query)) {
+    if (v !== undefined && v !== "") qs.set(k, String(v));
+  }
+  const s = qs.toString();
+  if (!s) return path;
+  return `${path}${path.includes("?") ? "&" : "?"}${s}`;
+}
+
 export const api = {
-  get: <T>(path: string) => request<T>(path, "GET"),
+  get: <T>(path: string, query?: Record<string, string | number | undefined>) =>
+    request<T>(withQuery(path, query), "GET"),
   post: <T>(path: string, body?: unknown) => request<T>(path, "POST", body),
   put: <T>(path: string, body?: unknown) => request<T>(path, "PUT", body),
   patch: <T>(path: string, body?: unknown) => request<T>(path, "PATCH", body),
@@ -182,6 +194,28 @@ export interface ListResponse<T> {
   total?: number;
   limit?: number;
   offset?: number;
+  has_more?: boolean;
+}
+
+// Дърпа всички страници (по 500) от list endpoint до has_more=false.
+export async function fetchAll<T>(
+  path: string,
+  extra?: Record<string, string | number | undefined>
+): Promise<T[]> {
+  const all: T[] = [];
+  let offset = 0;
+  for (let i = 0; i < 40; i++) {
+    const data = await api.get<ListResponse<T>>(path, {
+      ...extra,
+      limit: 500,
+      offset,
+    });
+    const items = data.items ?? [];
+    all.push(...items);
+    if (!data.has_more || items.length === 0) break;
+    offset += items.length;
+  }
+  return all;
 }
 
 // фирма

@@ -1,0 +1,438 @@
+// actions/payroll_mass.baga — масови плащания във формат на Пощенска банка
+// (01.01.2026): OMP/DP записи, Windows-1251, ';' разделител, '.' десетичен,
+// CRLF. Порт на Botyaga.Payroll.MassPayments.
+
+import "../models/payroll_pay.baga"
+import "../models/payroll_extra.baga"
+import "../models/company.baga"
+import "payroll_util.baga"
+import "payroll_rates_core.baga"
+import "payroll_fmt.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/action.baga"
+import "fmrbaga/jsonx.baga"
+import "ormbaga/orm.baga"
+import "std/str/str.baga"
+import "bagadecimal/src/decimal.baga"
+
+fn pay_mass_field(v: str) -> str {
+    let mut s = v
+    s = str_replace(s, ";", " ")
+    s = str_replace(s, "\r", " ")
+    s = str_replace(s, "\n", " ")
+    return str_trim(s)
+}
+
+fn pay_mass_alnum_ok(s: str) -> i64 {
+    let mut i: i64 = 0
+    while i < len(s) {
+        let b = byte_at(s, i)
+        let mut okc: i64 = 0
+        if b >= 48 && b <= 57 {
+            okc = 1
+        }
+        if b >= 65 && b <= 90 {
+            okc = 1
+        }
+        if okc == 0 {
+            return 0
+        }
+        i = i + 1
+    }
+    return 1
+}
+
+fn pay_mass_nows_upper(raw: str) -> str {
+    let mut out = ""
+    let mut i: i64 = 0
+    while i < len(raw) {
+        let b = byte_at(raw, i)
+        if b != 32 && b != 9 && b != 10 && b != 13 {
+            let mut c = b
+            if c >= 97 && c <= 122 {
+                c = c - 32
+            }
+            out = concat(out, byte_chr(c))
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn pay_mass_normalize_bic(raw: str) -> str {
+    let v = pay_mass_nows_upper(raw)
+    if len(v) != 8 && len(v) != 11 {
+        return ""
+    }
+    if pay_mass_alnum_ok(v) == 0 {
+        return ""
+    }
+    return substr(v, 0, 8)
+}
+
+fn pay_mass_normalize_iban(raw: str) -> str {
+    let v = pay_mass_nows_upper(raw)
+    if len(v) != 22 {
+        return ""
+    }
+    if pay_mass_alnum_ok(v) == 0 {
+        return ""
+    }
+    return v
+}
+
+fn pay_mass_compact_date(iso: str) -> str {
+    let p = dt_parse_iso(str_trim(iso))
+    if p.ok == 0 {
+        return ""
+    }
+    return concat(int_to_str(p.value.year), concat(dt_pad2(p.value.month), dt_pad2(p.value.day)))
+}
+
+fn pay_mass_emp_row(empq: OrmQuery, emp_id: i64) -> i64 {
+    let mut i: i64 = 0
+    while i < orm_nrows(empq) {
+        if orm_cell_by_i64(empq, i, "id") == emp_id {
+            return i
+        }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+fn pay_mass_company_field(db: OrmDb, company_id: i64, key: str) -> str !IO !Net {
+    let cq = company_find(db, company_id)?
+    if orm_ok_q(cq) == 1 && orm_nrows(cq) > 0 {
+        return orm_cell_by(cq, 0, key)
+    }
+    return ""
+}
+
+struct PayMassPv {
+    ok: i64,
+    status: i64,
+    err: str,
+    db: OrmDb,
+    json: JObj,
+    lines: Vec<str>
+}
+
+fn pay_mass_err(db: OrmDb, status: i64, err: str) -> PayMassPv {
+    return PayMassPv { ok: 0, status: status, err: err, db: db, json: jobj_new(), lines: vec_new() }
+}
+
+fn pay_mass_basis(db: OrmDb, company_id: i64, month: i64, year: i64, override: str) -> str !IO !Net {
+    let ov = str_trim(override)
+    if ov != "" {
+        return ov
+    }
+    let def = str_trim(pay_cfg_str(db, company_id, "payment_basis")?)
+    if def != "" {
+        return def
+    }
+    return concat("Заплата за ", concat(dt_pad2(month), concat("/", int_to_str(year))))
+}
+
+fn pay_mass_preview(db: OrmDb, company_id: i64, year: i64, month: i64, payment_date_in: str, include_egn_in: str, basis_in: str) -> PayMassPv !IO !Net !Time {
+    let rq = pay_run_find_month(db, company_id, year, month)?
+    if orm_ok_q(rq) == 0 {
+        return pay_mass_err(orm_db_q(rq), 500, orm_err_q(rq))
+    }
+    if orm_nrows(rq) < 1 {
+        return pay_mass_err(orm_db_q(rq), 404, "няма изчисление за този месец")
+    }
+    let mut d = orm_db_q(rq)
+    let run_id = orm_cell_by_i64(rq, 0, "id")
+    let resq = pay_res_by_run(d, run_id)?
+    if orm_ok_q(resq) == 0 {
+        return pay_mass_err(orm_db_q(resq), 500, orm_err_q(resq))
+    }
+    d = orm_db_q(resq)
+    let empq = pay_employees_by_company(d, company_id)?
+    if orm_ok_q(empq) == 0 {
+        return pay_mass_err(orm_db_q(empq), 500, orm_err_q(empq))
+    }
+    d = orm_db_q(empq)
+    let basis = pay_mass_basis(d, company_id, month, year, basis_in)?
+    let payment_date = pay_mass_compact_date(payment_date_in)
+    let inc = str_trim(include_egn_in)
+    let mut include_egn: i64 = 1
+    if inc == "false" || inc == "0" {
+        include_egn = 0
+    }
+    let bic = pay_mass_normalize_bic(pay_cfg_str(d, company_id, "bank_bic")?)
+    let iban = pay_mass_normalize_iban(pay_cfg_str(d, company_id, "bank_iban")?)
+    let mut raw_name = pay_cfg_str(d, company_id, "payroll_name")?
+    if str_trim(raw_name) == "" {
+        raw_name = pay_mass_company_field(d, company_id, "name")?
+    }
+    let payer_name = pay_chars_clip(pay_mass_field(raw_name), 35)
+    let mut eik = pay_cfg_str(d, company_id, "eik")?
+    if str_trim(eik) == "" {
+        eik = pay_mass_company_field(d, company_id, "eik")?
+    }
+    let mut payer_errors = jarr_new()
+    if bic == "" {
+        payer_errors = jarr_str(payer_errors, "Невалиден BIC на наредителя (8 знака).")
+    }
+    if iban == "" {
+        payer_errors = jarr_str(payer_errors, "Невалиден IBAN на наредителя (22 знака).")
+    }
+    if payer_name == "" {
+        payer_errors = jarr_str(payer_errors, "Липсва наименование на наредителя.")
+    }
+    let mut fees = pay_cfg_str(d, company_id, "payment_fees")?
+    if fees != "001" && fees != "002" && fees != "003" {
+        fees = "002"
+    }
+    let idx = pay_sorted_idx(resq, "employee_number", 0, 0)
+    let mut rows = jarr_new()
+    let mut all_errors = jarr_new()
+    let mut row_lines: Vec<str> = vec_new()
+    let mut total = dec_zero()
+    let mut count: i64 = 0
+    let mut i: i64 = 0
+    while i < vec_len(idx) {
+        let row = vec_get(idx, i)
+        let net = pay_dec(orm_cell_by(resq, row, "net_pay"))
+        if dec_gt(net, dec_zero()) == 1 {
+            let eid = orm_cell_by_i64(resq, row, "employee_id")
+            let mut emp_iban = orm_cell_by(resq, row, "iban")
+            let mut emp_bank = ""
+            let mut emp_egn = orm_cell_by(resq, row, "egn")
+            let er = pay_mass_emp_row(empq, eid)
+            if er >= 0 {
+                let b = orm_cell_by(empq, er, "iban")
+                if b != "" {
+                    emp_iban = b
+                }
+                emp_bank = orm_cell_by(empq, er, "bank_name")
+                let e2 = orm_cell_by(empq, er, "egn")
+                if e2 != "" {
+                    emp_egn = e2
+                }
+            }
+            let orig_name = orm_cell_by(resq, row, "employee_name")
+            let rname = pay_chars_clip(pay_mass_field(orig_name), 35)
+            let riban = pay_mass_normalize_iban(emp_iban)
+            let rbank = pay_chars_clip(pay_mass_field(emp_bank), 35)
+            let mut regn = ""
+            let pid = pay_person_id_exact(emp_egn, "")
+            if include_egn == 1 && pid.ok == 1 {
+                regn = pid.number
+            }
+            let mut row_errs = jarr_new()
+            if rname == "" {
+                let msg = concat(orig_name, ": липсва име.")
+                row_errs = jarr_str(row_errs, msg)
+                all_errors = jarr_str(all_errors, msg)
+            }
+            if riban == "" {
+                let msg = concat(orig_name, ": невалиден IBAN (22 знака).")
+                row_errs = jarr_str(row_errs, msg)
+                all_errors = jarr_str(all_errors, msg)
+            }
+            if rbank == "" {
+                let msg = concat(orig_name, ": липсва банка на получателя.")
+                row_errs = jarr_str(row_errs, msg)
+                all_errors = jarr_str(all_errors, msg)
+            }
+            let mut o = jobj_new()
+            o = jobj_i64(o, "employee_id", eid)
+            o = jobj_str(o, "name", rname)
+            o = jobj_str(o, "iban", riban)
+            o = jobj_str(o, "bank", rbank)
+            o = jobj_str(o, "amount", pay_money(net))
+            o = jobj_str(o, "basis", pay_chars_clip(pay_mass_field(basis), 70))
+            o = jobj_str(o, "egn", regn)
+            o = jobj_arr(o, "errors", row_errs)
+            rows = jarr_obj(rows, o)
+            // ред за експорт
+            let mut line = "DP;"
+            line = concat(line, rname)
+            line = concat(line, ";;")
+            line = concat(line, riban)
+            line = concat(line, ";")
+            line = concat(line, rbank)
+            line = concat(line, ";")
+            line = concat(line, pay_money(net))
+            line = concat(line, ";")
+            line = concat(line, pay_chars_clip(pay_mass_field(basis), 70))
+            line = concat(line, ";;;")
+            line = concat(line, fees)
+            line = concat(line, ";")
+            line = concat(line, payment_date)
+            line = concat(line, ";")
+            if regn != "" {
+                line = concat(line, regn)
+                line = concat(line, ";")
+            }
+            vec_push(row_lines, line)
+            total = pay_dadd(total, net)
+            count = count + 1
+        }
+        i = i + 1
+    }
+    let mut errs = jarr_new()
+    let mut pi: i64 = 0
+    while pi < vec_len(payer_errors.items) {
+        errs = jarr_raw(errs, vec_get(payer_errors.items, pi))
+        pi = pi + 1
+    }
+    let mut ei: i64 = 0
+    while ei < vec_len(all_errors.items) {
+        errs = jarr_raw(errs, vec_get(all_errors.items, ei))
+        ei = ei + 1
+    }
+    let mut po = jobj_new()
+    po = jobj_str(po, "bic", bic)
+    po = jobj_str(po, "iban", iban)
+    po = jobj_str(po, "name", payer_name)
+    po = jobj_str(po, "eik", eik)
+    let mut o = jobj_new()
+    o = jobj_i64(o, "run_id", run_id)
+    o = jobj_i64(o, "year", year)
+    o = jobj_i64(o, "month", month)
+    o = jobj_obj(o, "payer", po)
+    o = jobj_arr(o, "payer_errors", payer_errors)
+    o = jobj_arr(o, "rows", rows)
+    o = jobj_str(o, "total", pay_money(total))
+    o = jobj_i64(o, "count", count)
+    o = jobj_str(o, "payment_date", payment_date)
+    o = jobj_str(o, "basis", basis)
+    o = jobj_str(o, "fees", fees)
+    o = jobj_arr(o, "errors", errs)
+    return PayMassPv { ok: 1, status: 200, err: "", db: d, json: o, lines: row_lines }
+}
+
+fn act_pay_mass_preview(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let year = parse_int(fmr_query(ctx, "year"))
+    let month = parse_int(fmr_query(ctx, "month"))
+    let pv = pay_mass_preview(pc.db, pc.company_id, year, month, fmr_query(ctx, "payment_date"), fmr_query(ctx, "include_egn"), fmr_query(ctx, "basis"))?
+    if pv.ok == 0 {
+        return act_err(pv.db, pv.status, pv.err)
+    }
+    return act_ok(pv.db, pv.json)
+}
+
+fn pay_mass_json_str(o: JObj, key: str) -> str {
+    let mut i: i64 = 0
+    while i < vec_len(o.keys) {
+        if vec_get(o.keys, i) == key {
+            let raw = vec_get(o.vals, i)
+            if len(raw) >= 2 && char_at(raw, 0) == 34 && char_at(raw, len(raw) - 1) == 34 {
+                return substr(raw, 1, len(raw) - 1)
+            }
+            return raw
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+fn pay_mass_payer_str(o: JObj, key: str) -> str {
+    let raw = pay_mass_json_str(o, "payer")
+    let d = json_parse(raw)
+    let r = json_root(d)
+    let n = json_get(d, r, key)
+    if n < 0 {
+        return ""
+    }
+    if json_tag(d, n) == 4 {
+        return json_str(d, n)
+    }
+    return json_serialize(d, n)
+}
+
+fn pay_mass_errs_text(o: JObj) -> str {
+    let raw = pay_mass_json_str(o, "errors")
+    let d = json_parse(raw)
+    let r = json_root(d)
+    if json_tag(d, r) != 5 {
+        return ""
+    }
+    let n = json_count(d, r)
+    let mut out = ""
+    let mut i: i64 = 0
+    while i < n {
+        let el = json_at(d, r, i)
+        let mut t = json_serialize(d, el)
+        if json_tag(d, el) == 4 {
+            t = json_str(d, el)
+        }
+        if out != "" {
+            out = concat(out, "; ")
+        }
+        out = concat(out, t)
+        i = i + 1
+    }
+    return out
+}
+
+fn act_pay_mass_export(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let year = parse_int(fmr_query(ctx, "year"))
+    let month = parse_int(fmr_query(ctx, "month"))
+    let pv = pay_mass_preview(pc.db, pc.company_id, year, month, fmr_query(ctx, "payment_date"), fmr_query(ctx, "include_egn"), fmr_query(ctx, "basis"))?
+    if pv.ok == 0 {
+        return act_err(pv.db, pv.status, pv.err)
+    }
+    let errs_txt = pay_mass_errs_text(pv.json)
+    if errs_txt != "" {
+        return act_err(pv.db, 422, errs_txt)
+    }
+    let count = parse_int(pay_mass_json_str(pv.json, "count"))
+    if count < 1 {
+        return act_err(pv.db, 422, "няма редове за плащане (нето > 0)")
+    }
+    let ts = pay_ts_now_parts()?
+    let today_compact = ts.day_compact
+    let bic = pay_mass_payer_str(pv.json, "bic")
+    let iban = pay_mass_payer_str(pv.json, "iban")
+    let pname = pay_mass_payer_str(pv.json, "name")
+    let eik = pay_mass_payer_str(pv.json, "eik")
+    let total = pay_mass_json_str(pv.json, "total")
+    let mut header = "OMP;DP;"
+    header = concat(header, concat(today_compact, ";"))
+    header = concat(header, bic)
+    header = concat(header, ";")
+    header = concat(header, iban)
+    header = concat(header, ";")
+    header = concat(header, pname)
+    header = concat(header, ";EUR;")
+    header = concat(header, total)
+    header = concat(header, ";")
+    header = concat(header, int_to_str(count))
+    header = concat(header, ";;")
+    let lines: Vec<str> = vec_new()
+    vec_push(lines, header)
+    let mut li: i64 = 0
+    while li < vec_len(pv.lines) {
+        vec_push(lines, vec_get(pv.lines, li))
+        li = li + 1
+    }
+    let data = pay_encode_lines(lines)
+    let mut eik_clean = ""
+    let mut ei: i64 = 0
+    while ei < len(eik) {
+        let b = byte_at(eik, ei)
+        if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) {
+            eik_clean = concat(eik_clean, byte_chr(b))
+        }
+        ei = ei + 1
+    }
+    eik_clean = pay_chars_clip(eik_clean, 20)
+    if eik_clean == "" {
+        eik_clean = "company"
+    }
+    let fname = concat("masspay-", concat(eik_clean, concat("-", concat(int_to_str(year), concat(dt_pad2(month), concat("-", concat(today_compact, ".txt")))))))
+    return pay_file_resp(pv.db, data, "text/plain; charset=windows-1251", fname)
+}

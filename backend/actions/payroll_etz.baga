@@ -1,0 +1,469 @@
+// actions/payroll_etz.baga — ЕТЗ XML: Приложение №1 (etzemploy) и №2
+// (etz123employer — смяна на работодател). LF нови редове, Windows-1251, ISO
+// дати. Порт на Botyaga.Payroll.Declarations.Etz.
+
+import "../models/payroll_core.baga"
+import "../models/company.baga"
+import "payroll_util.baga"
+import "payroll_rates.baga"
+import "payroll_fmt.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/action.baga"
+import "fmrbaga/jsonx.baga"
+import "ormbaga/orm.baga"
+import "std/json/json.baga"
+import "std/str/str.baga"
+import "bagadecimal/src/decimal.baga"
+import "chronobaga/src/chrono.baga"
+
+fn pay_etz_decl() -> str {
+    return "<?xml version=\"1.0\" encoding=\"windows-1251\"?>\n"
+}
+
+fn pay_etz_tag(name: str, value: str, max: i64) -> str {
+    return concat(concat("<", name), concat(">", concat(pay_xml_text(value, max), concat(concat("</", name), ">\n"))))
+}
+
+fn pay_etz_opt_tag(name: str, raw: str, max: i64) -> str {
+    if raw == "" {
+        return ""
+    }
+    return pay_etz_tag(name, raw, max)
+}
+
+struct PayEtzPerson {
+    ok: i64,
+    num: str,
+    typ: str
+}
+
+fn pay_etz_person(empq: OrmQuery, row: i64) -> PayEtzPerson {
+    let egn = pay_digits(orm_cell_by(empq, row, "egn"))
+    if len(egn) == 10 {
+        return PayEtzPerson { ok: 1, num: egn, typ: "0" }
+    }
+    let lnch = pay_digits(orm_cell_by(empq, row, "lnch"))
+    if len(lnch) == 10 {
+        return PayEtzPerson { ok: 1, num: lnch, typ: "2" }
+    }
+    return PayEtzPerson { ok: 0, num: "", typ: "0" }
+}
+
+fn pay_etz_experience_between(start: str, finish: str) -> str {
+    let sp = dt_parse_iso(str_trim(start))
+    let ep = dt_parse_iso(str_trim(finish))
+    if sp.ok == 0 || ep.ok == 0 {
+        return ""
+    }
+    if dt_lt(ep.value, sp.value) == 1 {
+        return ""
+    }
+    let mut y = ep.value.year - sp.value.year
+    let mut m = ep.value.month - sp.value.month
+    let mut d = ep.value.day - sp.value.day
+    if d < 0 {
+        let mut pm = ep.value.month - 1
+        let mut py = ep.value.year
+        if ep.value.month == 1 {
+            pm = 12
+            py = ep.value.year - 1
+        }
+        d = d + pay_days_in_month(py, pm)
+        m = m - 1
+    }
+    if m < 0 {
+        y = y - 1
+        m = m + 12
+    }
+    if y < 0 {
+        y = 0
+    }
+    if m < 0 {
+        m = 0
+    }
+    if d < 0 {
+        d = 0
+    }
+    return concat(dt_pad2(y), concat(dt_pad2(m), dt_pad2(d)))
+}
+
+fn pay_etz_experience(empq: OrmQuery, row: i64) -> str {
+    let ex = str_trim(orm_cell_by(empq, row, "etz_experience"))
+    if ex != "" {
+        return pay_digits(ex)
+    }
+    return pay_etz_experience_between(orm_cell_by(empq, row, "hire_date"), orm_cell_by(empq, row, "dismissal_date"))
+}
+
+
+// Общи проверки за лице (ползват се и от Прил. 1, и от Прил. 2).
+fn pay_etz_employ_type(empq: OrmQuery, row: i64) -> PayStrRes {
+    let et = str_trim(orm_cell_by(empq, row, "etz_employ_type"))
+    if et == "01" || et == "02" || et == "03" {
+        return PayStrRes { ok: 1, err: "", val: et }
+    }
+    return PayStrRes { ok: 0, err: "Видът на трудовото правоотношение трябва да е 01, 02 или 03.", val: "" }
+}
+
+fn pay_etz_contract_date(empq: OrmQuery, row: i64) -> PayStrRes {
+    let cd = str_trim(orm_cell_by(empq, row, "contract_date"))
+    let mut raw = cd
+    if raw == "" {
+        raw = str_trim(orm_cell_by(empq, row, "hire_date"))
+    }
+    if raw == "" || pay_date_ok(raw) == 0 {
+        return PayStrRes { ok: 0, err: "Невалидна дата на договора.", val: "" }
+    }
+    return PayStrRes { ok: 1, err: "", val: raw }
+}
+
+fn pay_etz_jstr(d: JsonDoc, n: i64) -> str {
+    if json_tag(d, n) == 4 {
+        return json_str(d, n)
+    }
+    return json_serialize(d, n)
+}
+
+fn act_pay_etz(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let rq = pay_req(ctx, pc.db)
+    if rq.ok == 0 {
+        return rq.out
+    }
+    let emp_id = pay_int(rq.doc, rq.root, "employee_id", 0)
+    let dt = pay_int(rq.doc, rq.root, "document_type", 1)
+    let corr = pay_int(rq.doc, rq.root, "correction_code", 0)
+    if dt < 1 || dt > 3 || corr < 0 || corr > 2 {
+        return act_err(pc.db, 422, "Невалиден тип документ (1–3) или корекция (0–2).")
+    }
+    let eq = pay_find_owned(pc.db, pay_employees_table(), emp_id, pc.company_id)?
+    if orm_ok_q(eq) == 0 || orm_nrows(eq) < 1 {
+        return act_404(pc.db, "служителят не е намерен")
+    }
+    let eikr = pay_company_eik(pc.db, pc.company_id)?
+    if eikr.ok == 0 {
+        return act_err(pc.db, 422, eikr.err)
+    }
+    let eik = eikr.val
+    let et = pay_etz_employ_type(eq, 0)
+    if et.ok == 0 {
+        return act_err(pc.db, 422, et.err)
+    }
+    let employ_type = et.val
+    let person = pay_etz_person(eq, 0)
+    if person.ok == 0 {
+        return act_err(pc.db, 422, "Липсва валидно ЕГН/ЛНЧ (10 цифри).")
+    }
+    let first_name = orm_cell_by(eq, 0, "first_name")
+    let middle_name = orm_cell_by(eq, 0, "middle_name")
+    let last_name = orm_cell_by(eq, 0, "last_name")
+    if str_trim(first_name) == "" || str_trim(last_name) == "" {
+        return act_err(pc.db, 422, "Името и фамилията са задължителни.")
+    }
+    let cdr = pay_etz_contract_date(eq, 0)
+    if cdr.ok == 0 {
+        return act_err(pc.db, 422, cdr.err)
+    }
+    let contract_date = cdr.val
+    let mut ct_raw = str_trim(orm_cell_by(eq, 0, "etz_contract_type"))
+    if ct_raw == "" {
+        ct_raw = "001"
+    } else {
+        ct_raw = pay_digits(ct_raw)
+    }
+    if len(ct_raw) < 1 || len(ct_raw) > 3 {
+        return act_err(pc.db, 422, "Основанието на договора трябва да е код до 3 цифри.")
+    }
+    let contract_type = pay_pad_left0(ct_raw, 3)
+    let mut out = ""
+    out = concat(out, pay_etz_tag("employtype", employ_type, 2))
+    out = concat(out, pay_etz_tag("codecorrection", int_to_str(corr), 1))
+    out = concat(out, pay_etz_tag("documenttype", int_to_str(dt), 1))
+    out = concat(out, pay_etz_tag("egn", person.num, 10))
+    out = concat(out, pay_etz_tag("egntype", person.typ, 1))
+    out = concat(out, pay_etz_tag("firstname", first_name, 200))
+    out = concat(out, pay_etz_opt_tag("secondname", middle_name, 200))
+    out = concat(out, pay_etz_tag("thirdname", last_name, 200))
+    out = concat(out, pay_etz_tag("contractdate", contract_date, 10))
+    // contractno
+    let cno = orm_cell_by(eq, 0, "contract_number")
+    if employ_type == "02" && (dt == 1 || dt == 2) {
+        if str_trim(cno) == "" {
+            return act_err(pc.db, 422, "Липсва номер на акта за назначаване (служебно правоотношение).")
+        }
+        out = concat(out, pay_etz_tag("contractno", cno, 200))
+    } else {
+        out = concat(out, pay_etz_opt_tag("contractno", cno, 200))
+    }
+    out = concat(out, pay_etz_tag("contracttype", contract_type, 3))
+    // begin_and_term
+    if employ_type == "01" && (dt == 1 || dt == 2) {
+        let mut raw = orm_cell_by(eq, 0, "hire_date")
+        if str_trim(raw) == "" {
+            raw = contract_date
+        }
+        out = concat(out, pay_etz_tag("begindate", raw, 10))
+    }
+    out = concat(out, pay_etz_opt_tag("termdate", orm_cell_by(eq, 0, "etz_term_date"), 10))
+    // rank
+    if (employ_type == "02" || employ_type == "03") && (dt == 1 || dt == 2) {
+        let rank = pay_digits(orm_cell_by(eq, 0, "etz_rank"))
+        if len(rank) != 3 {
+            return act_err(pc.db, 422, "Рангът на държавния служител трябва да е 3 цифри.")
+        }
+        out = concat(out, pay_etz_tag("emploeerank", rank, 3))
+    }
+    // change block
+    if employ_type == "02" && dt == 2 {
+        let chd = orm_cell_by(eq, 0, "etz_change_date")
+        let end = orm_cell_by(eq, 0, "etz_entry_date")
+        if str_trim(chd) == "" || pay_date_ok(chd) == 0 || str_trim(end) == "" || pay_date_ok(end) == 0 {
+            return act_err(pc.db, 422, "Невалидни дати на промяната/вписването.")
+        }
+        out = concat(out, pay_etz_tag("changedate", chd, 10))
+        out = concat(out, pay_etz_tag("entrydate", end, 10))
+        let cno2 = orm_cell_by(eq, 0, "etz_change_no")
+        if str_trim(cno2) == "" {
+            return act_err(pc.db, 422, "Липсва номер на акта за изменение (служебно правоотношение).")
+        }
+        out = concat(out, pay_etz_tag("changeno", cno2, 200))
+    }
+    // salary block
+    if dt == 1 || dt == 2 {
+        let salary = pay_dec(orm_cell_by(eq, 0, "base_salary"))
+        if dec_le(salary, dec_zero()) == 1 {
+            return act_err(pc.db, 422, "Основната заплата трябва да е положителна.")
+        }
+        out = concat(out, pay_etz_tag("salary", pay_money(salary), 16))
+        let nkpd = pay_digits(orm_cell_by(eq, 0, "nkpd_code"))
+        if (employ_type == "01" || nkpd != "") && len(nkpd) != 8 {
+            return act_err(pc.db, 422, "Кодът по НКПД трябва да е точно 8 цифри.")
+        }
+        if employ_type == "01" || nkpd != "" {
+            out = concat(out, pay_etz_tag("codenkpd", nkpd, 8))
+        }
+        if employ_type == "02" || employ_type == "03" {
+            let mut pos = "888888888888"
+            if str_trim(orm_cell_by(eq, 0, "etz_code_position")) != "" {
+                pos = pay_pad_digits(orm_cell_by(eq, 0, "etz_code_position"), 12)
+            }
+            out = concat(out, pay_etz_tag("codeposition", pos, 12))
+        }
+        let mut kid = pay_pad_digits(orm_cell_by(eq, 0, "kid_code"), 4)
+        if employ_type == "03" {
+            kid = "8888"
+        }
+        out = concat(out, pay_etz_tag("codekid", kid, 4))
+        out = concat(out, pay_etz_tag("codeekatte", pay_pad_digits(orm_cell_by(eq, 0, "ekatte_code"), 5), 5))
+        let wtc = str_trim(orm_cell_by(eq, 0, "etz_work_time_code"))
+        if wtc != "1" && wtc != "2" {
+            return act_err(pc.db, 422, "Кодът за работно време трябва да е 1 (дневно) или 2 (седмично).")
+        }
+        let hours_f = pay_dec(orm_cell_by(eq, 0, "work_hours_day"))
+        let mut hours = pay_dround_i(hours_f)
+        if wtc == "2" {
+            hours = pay_dround_i(pay_dmul(hours_f, pay_di(5)))
+        }
+        let mut max_hours: i64 = 40
+        if wtc == "1" {
+            max_hours = 8
+        }
+        if hours < 1 || hours > max_hours {
+            return act_err(pc.db, 422, concat("Работното време трябва да е от 1 до ", concat(int_to_str(max_hours), " часа.")))
+        }
+        out = concat(out, pay_etz_tag("codehours", wtc, 1))
+        out = concat(out, pay_etz_tag("workinghours", int_to_str(hours), 2))
+        if employ_type == "01" {
+            let vac = orm_cell_by_i64(eq, 0, "etz_vacation_days")
+            if vac <= 0 {
+                return act_err(pc.db, 422, "Дните платен годишен отпуск трябва да са положителни.")
+            }
+            out = concat(out, pay_etz_tag("vacationdays", int_to_str(vac), 3))
+        }
+    }
+    // end block (само при document_type=3)
+    if dt == 3 {
+        if employ_type == "03" {
+            let dis = orm_cell_by(eq, 0, "dismissal_date")
+            if str_trim(dis) == "" || pay_date_ok(dis) == 0 {
+                return act_err(pc.db, 422, "Невалидна дата на прекратяване.")
+            }
+            out = concat(out, pay_etz_tag("enddate", dis, 10))
+            out = concat(out, pay_etz_tag("endreason", pay_pad_digits(orm_cell_by(eq, 0, "etz_end_reason"), 3), 3))
+            let exp = pay_etz_experience(eq, 0)
+            if len(exp) != 6 {
+                return act_err(pc.db, 422, "Служебният стаж трябва да е 6 цифри (ГГММДД) при прекратяване.")
+            }
+            out = concat(out, pay_etz_tag("workperiod", exp, 6))
+        }
+        if employ_type == "01" {
+            let dis = orm_cell_by(eq, 0, "dismissal_date")
+            if str_trim(dis) == "" || pay_date_ok(dis) == 0 {
+                return act_err(pc.db, 422, "Невалидна дата на прекратяване.")
+            }
+            out = concat(out, pay_etz_tag("enddate", dis, 10))
+            out = concat(out, pay_etz_tag("endreason", pay_pad_digits(orm_cell_by(eq, 0, "etz_end_reason"), 3), 3))
+            let exp = pay_etz_experience(eq, 0)
+            if len(exp) != 6 {
+                return act_err(pc.db, 422, "Трудовият стаж трябва да е 6 цифри (ГГММДД) или да се изчисли от постъпването.")
+            }
+            let raw_noexp = orm_cell_by(eq, 0, "etz_no_experience")
+            let noexp = pay_digits(raw_noexp)
+            if raw_noexp != "" && len(noexp) != 6 {
+                return act_err(pc.db, 422, "Непризнатият стаж трябва да е 6 цифри.")
+            }
+            let mut used = orm_cell_by_i64(eq, 0, "etz_used_vacation")
+            if used < 0 {
+                used = 0
+            }
+            out = concat(out, pay_etz_tag("usedvacation", int_to_str(used), 4))
+            out = concat(out, pay_etz_tag("experience", exp, 6))
+            out = concat(out, pay_etz_opt_tag("noexperience", noexp, 6))
+        }
+        if employ_type == "02" {
+            let dis = orm_cell_by(eq, 0, "dismissal_date")
+            if str_trim(dis) == "" || pay_date_ok(dis) == 0 {
+                return act_err(pc.db, 422, "Невалидна дата на прекратяване.")
+            }
+            out = concat(out, pay_etz_tag("enddate", dis, 10))
+            out = concat(out, pay_etz_tag("endreason", pay_pad_digits(orm_cell_by(eq, 0, "etz_end_reason"), 3), 3))
+            let exp = pay_etz_experience(eq, 0)
+            if len(exp) != 6 {
+                return act_err(pc.db, 422, "Служебният стаж трябва да е 6 цифри (ГГММДД) при прекратяване.")
+            }
+            out = concat(out, pay_etz_tag("workperiod", exp, 6))
+        }
+    }
+    // compensation (само за трудово правоотношение)
+    if employ_type == "01" {
+        out = concat(out, pay_etz_opt_tag("compensation222", orm_cell_by(eq, 0, "etz_compensation_222"), 10))
+        out = concat(out, pay_etz_opt_tag("compensation106", orm_cell_by(eq, 0, "etz_compensation_106"), 10))
+    }
+    // comm
+    let comm = str_trim(orm_cell_by(eq, 0, "etz_comm_code"))
+    if comm != "" {
+        if comm != "0" && comm != "1" {
+            return act_err(pc.db, 422, "Кодът за запорно съобщение трябва да е 0 или 1.")
+        }
+        out = concat(out, pay_etz_tag("commcode", comm, 1))
+    }
+    let xml = concat(pay_etz_decl(), concat("<etzemploy>\n", concat(pay_etz_tag("eik", eik, 13), concat("<contract>\n<rowenum>\n", concat(out, "</rowenum>\n</contract>\n</etzemploy>\n")))))
+    let data = pay_encode_xml(xml)
+    return pay_file_resp(pc.db, data, "application/xml; charset=windows-1251", concat("ETZ", concat(eik, ".XML")))
+}
+
+fn pay_etz_ids_parse(d: JsonDoc, root: i64, ids: Vec<i64>) -> i64 {
+    let n = json_get(d, root, "employee_ids")
+    if n < 0 || json_tag(d, n) != 5 {
+        return 0
+    }
+    let cnt = json_count(d, n)
+    let mut i: i64 = 0
+    while i < cnt {
+        let el = json_at(d, n, i)
+        let t = json_tag(d, el)
+        if t == 3 || t == 4 {
+            let v = parse_int(pay_etz_jstr(d, el))
+            if v > 0 {
+                vec_push(ids, v)
+            }
+        }
+        i = i + 1
+    }
+    return 1
+}
+
+fn act_pay_etz123(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let rq = pay_req(ctx, pc.db)
+    if rq.ok == 0 {
+        return rq.out
+    }
+    let ids: Vec<i64> = vec_new()
+    let ok_ids = pay_etz_ids_parse(rq.doc, rq.root, ids)
+    if ok_ids == 0 || vec_len(ids) == 0 {
+        return act_err(pc.db, 422, "Изберете поне един служител.")
+    }
+    let former = pay_digits(pay_s(rq.doc, rq.root, "former_eik", ""))
+    if len(former) < 9 || len(former) > 13 {
+        return act_err(pc.db, 422, "ЕИК на предишния работодател трябва да е 9–13 цифри.")
+    }
+    let change_date = str_trim(pay_s(rq.doc, rq.root, "change_date", ""))
+    if change_date == "" || pay_date_ok(change_date) == 0 {
+        return act_err(pc.db, 422, "Невалидна дата на промяната.")
+    }
+    let corr_type = pay_int(rq.doc, rq.root, "correction_type", 1)
+    let corr_code = pay_int(rq.doc, rq.root, "correction_code", 0)
+    if corr_type < 1 || corr_type > 11 || corr_code < 0 || corr_code > 2 {
+        return act_err(pc.db, 422, "Невалиден код на корекция/тип.")
+    }
+    let eikr = pay_company_eik(pc.db, pc.company_id)?
+    if eikr.ok == 0 {
+        return act_err(pc.db, 422, eikr.err)
+    }
+    let eik = eikr.val
+    let mut rows = ""
+    let mut i: i64 = 0
+    while i < vec_len(ids) {
+        let eq = pay_find_owned(pc.db, pay_employees_table(), vec_get(ids, i), pc.company_id)?
+        if orm_ok_q(eq) == 0 || orm_nrows(eq) < 1 {
+            return act_404(pc.db, "служителят не е намерен")
+        }
+        let et = pay_etz_employ_type(eq, 0)
+        if et.ok == 0 {
+            return act_err(pc.db, 422, et.err)
+        }
+        let employ_type = et.val
+        let person = pay_etz_person(eq, 0)
+        if person.ok == 0 {
+            return act_err(pc.db, 422, "Липсва валидно ЕГН/ЛНЧ (10 цифри).")
+        }
+        let first_name = orm_cell_by(eq, 0, "first_name")
+        let middle_name = orm_cell_by(eq, 0, "middle_name")
+        let last_name = orm_cell_by(eq, 0, "last_name")
+        if str_trim(first_name) == "" || str_trim(last_name) == "" {
+            return act_err(pc.db, 422, "Името и фамилията са задължителни.")
+        }
+        let cdr = pay_etz_contract_date(eq, 0)
+        if cdr.ok == 0 {
+            return act_err(pc.db, 422, cdr.err)
+        }
+        let ekatte = pay_digits(orm_cell_by(eq, 0, "ekatte_code"))
+        let mut row = "<rowenum>\n"
+        row = concat(row, pay_etz_tag("employtype", employ_type, 2))
+        row = concat(row, pay_etz_tag("codecorrection", int_to_str(corr_code), 1))
+        row = concat(row, pay_etz_tag("correctiontype", int_to_str(corr_type), 1))
+        row = concat(row, pay_etz_tag("egn", person.num, 10))
+        row = concat(row, pay_etz_tag("egntype", person.typ, 1))
+        row = concat(row, pay_etz_tag("firstname", first_name, 200))
+        row = concat(row, pay_etz_opt_tag("secondname", middle_name, 200))
+        row = concat(row, pay_etz_tag("thirdname", last_name, 200))
+        row = concat(row, pay_etz_tag("contractdate", cdr.val, 10))
+        row = concat(row, pay_etz_tag("contracttype", "3", 3))
+        row = concat(row, pay_etz_tag("changedate", change_date, 10))
+        let mut do_ek: i64 = 0
+        if (employ_type == "01" || employ_type == "02") && (corr_code == 0 || corr_code == 1) {
+            do_ek = 1
+        } else {
+            if ekatte != "" && len(ekatte) <= 5 {
+                do_ek = 1
+            }
+        }
+        if do_ek == 1 {
+            row = concat(row, pay_etz_tag("codeekatte", pay_pad_left0(ekatte, 5), 5))
+        }
+        row = concat(row, "</rowenum>\n")
+        rows = concat(rows, row)
+        i = i + 1
+    }
+    let xml = concat(pay_etz_decl(), concat("<etz123employer>\n", concat(pay_etz_tag("formereik", former, 13), concat(pay_etz_tag("eik", eik, 13), concat("<contract>\n", concat(rows, "</contract>\n</etz123employer>\n"))))))
+    let data = pay_encode_xml(xml)
+    return pay_file_resp(pc.db, data, "application/xml; charset=windows-1251", concat("ETZ123_", concat(eik, ".XML")))
+}

@@ -12,6 +12,7 @@ import { IconButton } from "./IconButton";
 export interface SelectOption {
   value: string;
   labelKey: string;
+  label?: string;
 }
 
 export interface FieldDef {
@@ -21,6 +22,7 @@ export interface FieldDef {
   required?: boolean;
   options?: SelectOption[];
   default?: string;
+  hidden?: (form: Record<string, string | boolean>) => boolean;
 }
 
 export interface RowAction {
@@ -451,7 +453,7 @@ export function CrudPage({ config }: { config: CrudConfig }) {
                 </div>
               )}
               <div className="form-grid">
-                {config.fields.map((f) => (
+                {config.fields.filter((f) => !f.hidden || !f.hidden(form)).map((f) => (
                   <div className="field" key={f.name}>
                     <label className="label">
                       {t(f.labelKey)}
@@ -465,7 +467,7 @@ export function CrudPage({ config }: { config: CrudConfig }) {
                       >
                         {(f.options ?? []).map((o) => (
                           <option key={o.value} value={o.value}>
-                            {t(o.labelKey)}
+                            {o.label ?? t(o.labelKey)}
                           </option>
                         ))}
                       </select>

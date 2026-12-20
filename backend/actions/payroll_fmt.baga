@@ -1,0 +1,448 @@
+// actions/payroll_fmt.baga — форматори за НАП/НОИ ТРЗ експорти: числа, Д1
+// кавички, dd/mm/yyyy, Windows-1251 редове/XML, времеви щампи, XML текст.
+// Порт на Botyaga.Payroll.Declarations.Fmt.
+
+import "vat_fmt.baga"
+import "payroll_util.baga"
+import "payroll_rates.baga"
+import "../models/company.baga"
+import "fmrbaga/app.baga"
+import "httpdbaga/http.baga"
+import "../models/kvtime.baga"
+import "fmrbaga/jsonx.baga"
+import "std/str/str.baga"
+import "std/bytes/bytes.baga"
+import "std/time/time.baga"
+import "bagadecimal/src/decimal.baga"
+import "chronobaga/src/chrono.baga"
+
+fn pay_file_resp(db: OrmDb, data: bytes, mime: str, filename: str) -> FmrOut {
+    let mut r = http_response_bytes(200, data)
+    r = http_set_header(r, "Content-Type", mime)
+    r = http_set_header(r, "Content-Disposition", concat(concat("attachment; filename=\"", filename), "\""))
+    return fmr_out(r, db)
+}
+
+fn pay_bytes_cat(a: bytes, b: bytes) -> bytes {
+    let mut out = a
+    let mut i: i64 = 0
+    while i < bytes_len(b) {
+        out = bytes_push(out, bytes_at(b, i))
+        i = i + 1
+    }
+    return out
+}
+
+fn pay_crlf() -> bytes {
+    let mut b = bytes_new(0)
+    b = bytes_push(b, 13)
+    b = bytes_push(b, 10)
+    return b
+}
+
+fn pay_chars_clip(s: str, max: i64) -> str {
+    if max <= 0 {
+        return ""
+    }
+    let cnt = str_char_count(s)
+    let mut n = cnt
+    if n > max {
+        n = max
+    }
+    let mut out = ""
+    let mut i: i64 = 0
+    while i < n {
+        let cp = str_codepoint_at(s, i)
+        if cp >= 0 {
+            out = concat(out, str_from_codepoint(cp))
+        }
+        i = i + 1
+    }
+    return out
+}
+
+// Число → текст: цяло без десетични, иначе 2 знака без trailing нули.
+fn pay_decl_num(d: Decimal) -> str {
+    let s = pay_money(d)
+    let dot = str_find(s, ".")
+    if dot < 0 {
+        return s
+    }
+    let mut whole = substr(s, 0, dot)
+    let mut frac = substr(s, dot + 1, len(s))
+    while len(frac) > 0 && str_ends_with(frac, "0") {
+        frac = substr(frac, 0, len(frac) - 1)
+    }
+    if frac == "" {
+        return whole
+    }
+    return concat(concat(whole, "."), frac)
+}
+
+fn pay_decl_num_s(s: str) -> str {
+    return pay_decl_num(pay_dec(s))
+}
+
+fn pay_upcase(s: str) -> str {
+    let cnt = str_char_count(s)
+    let mut out = ""
+    let mut i: i64 = 0
+    while i < cnt {
+        let mut cp = str_codepoint_at(s, i)
+        if cp >= 97 && cp <= 122 {
+            cp = cp - 32
+        } else {
+            if cp >= 1072 && cp <= 1103 {
+                cp = cp - 32
+            } else {
+                if cp == 1105 {
+                    cp = 1025
+                }
+            }
+        }
+        if cp >= 0 {
+            out = concat(out, str_from_codepoint(cp))
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn pay_d1_clean(s: str) -> str {
+    let t = str_trim(s)
+    let mut out = ""
+    let mut i: i64 = 0
+    while i < len(t) {
+        let b = byte_at(t, i)
+        let mut keep: i64 = 1
+        if b == 34 || b == 44 {
+            keep = 0
+        }
+        if b < 32 || b == 127 {
+            keep = 0
+        }
+        if keep == 1 {
+            out = concat(out, byte_chr(b))
+        }
+        i = i + 1
+    }
+    return pay_upcase(out)
+}
+
+fn pay_d1_quote(s: str) -> str {
+    return concat(concat("\"", pay_d1_clean(s)), "\"")
+}
+
+fn pay_dmy(iso: str) -> str {
+    let p = dt_parse_iso(str_trim(iso))
+    if p.ok == 0 {
+        return ""
+    }
+    return concat(dt_pad2(p.value.day), concat("/", concat(dt_pad2(p.value.month), concat("/", int_to_str(p.value.year)))))
+}
+
+fn pay_encode_lines(lines: Vec<str>) -> bytes {
+    let mut out = bytes_new(0)
+    let mut i: i64 = 0
+    while i < vec_len(lines) {
+        out = pay_bytes_cat(out, vat_cp1251(vec_get(lines, i)))
+        out = pay_bytes_cat(out, pay_crlf())
+        i = i + 1
+    }
+    return out
+}
+
+fn pay_encode_xml(text: str) -> bytes {
+    let lines = str_split(text, "\n")
+    let mut out = bytes_new(0)
+    let mut i: i64 = 0
+    while i < vec_len(lines) {
+        if i > 0 {
+            out = bytes_push(out, 10)
+        }
+        out = pay_bytes_cat(out, vat_cp1251(vec_get(lines, i)))
+        i = i + 1
+    }
+    return out
+}
+
+fn pay_pad_left(s: str, n: i64, pad: str) -> str {
+    let mut out = s
+    while len(out) < n {
+        out = concat(pad, out)
+    }
+    return out
+}
+
+fn pay_pad_left0(s: str, n: i64) -> str {
+    return pay_pad_left(s, n, "0")
+}
+
+fn pay_pad_digits(value: str, n: i64) -> str {
+    let d = pay_digits(value)
+    let mut v = d
+    if len(v) > n {
+        v = substr(v, 0, n)
+    }
+    return pay_pad_left0(v, n)
+}
+
+fn pay_in_set(raw: str, allowed: str, def: str) -> str {
+    let v = str_trim(raw)
+    if v == "" {
+        return def
+    }
+    let needle = concat(" ", concat(v, " "))
+    if str_find(concat(" ", concat(allowed, " ")), needle) >= 0 {
+        return v
+    }
+    return def
+}
+
+fn pay_int_range(raw: str, lo: i64, hi: i64, def: i64) -> str {
+    let v = str_trim(raw)
+    if v == "" {
+        return int_to_str(def)
+    }
+    if pay_digits(v) != v {
+        return int_to_str(def)
+    }
+    let n = parse_int(v)
+    if n < lo || n > hi {
+        return int_to_str(def)
+    }
+    return int_to_str(n)
+}
+
+fn pay_xml_strip_ctrl(s: str) -> str {
+    let t = str_trim(s)
+    let mut out = ""
+    let mut i: i64 = 0
+    while i < len(t) {
+        let b = byte_at(t, i)
+        let mut keep: i64 = 1
+        if b < 32 && b != 9 && b != 10 && b != 13 {
+            keep = 0
+        }
+        if b == 127 {
+            keep = 0
+        }
+        if keep == 1 {
+            out = concat(out, byte_chr(b))
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn pay_xml_escape(s: str) -> str {
+    let mut out = str_replace(s, "&", "&amp;")
+    out = str_replace(out, "<", "&lt;")
+    out = str_replace(out, ">", "&gt;")
+    out = str_replace(out, "\"", "&quot;")
+    out = str_replace(out, "'", "&apos;")
+    return out
+}
+
+fn pay_xml_text(value: str, max: i64) -> str {
+    let clean = pay_xml_strip_ctrl(value)
+    return pay_xml_escape(pay_chars_clip(clean, max))
+}
+
+struct PayTs {
+    today_iso: str,
+    today_dmy_dash: str,
+    today_dmy_slash: str,
+    day_compact: str,
+    compact_ts: str,
+    time_hms: str
+}
+
+fn pay_ts_now_parts() -> PayTs !Time {
+    let day = kv_today_iso()?
+    let t = ts_now()?
+    let mut hms = "00:00:00"
+    if t.ok == 1 {
+        hms = concat(dt_pad2(t.value.hour), concat(":", concat(dt_pad2(t.value.minute), concat(":", dt_pad2(t.value.second)))))
+    }
+    let p = dt_parse_iso(day)
+    let mut dmy_dash = day
+    let mut dmy_slash = day
+    let mut day_compact = ""
+    let mut compact_ts = concat(day, concat("-", str_replace(hms, ":", "")))
+    if p.ok == 1 {
+        dmy_dash = concat(dt_pad2(p.value.day), concat("-", concat(dt_pad2(p.value.month), concat("-", int_to_str(p.value.year)))))
+        dmy_slash = concat(dt_pad2(p.value.day), concat("/", concat(dt_pad2(p.value.month), concat("/", int_to_str(p.value.year)))))
+        day_compact = concat(dt_pad2(p.value.day), concat(dt_pad2(p.value.month), int_to_str(p.value.year)))
+        compact_ts = concat(dt_pad2(p.value.day), concat(dt_pad2(p.value.month), concat(int_to_str(p.value.year % 100), concat("-", str_replace(hms, ":", "")))))
+    }
+    return PayTs {
+        today_iso: day,
+        today_dmy_dash: dmy_dash,
+        today_dmy_slash: dmy_slash,
+        day_compact: day_compact,
+        compact_ts: compact_ts,
+        time_hms: hms
+    }
+}
+
+// ЕГН/ЛНЧ с точно 10 цифри (без друг текст) → {номер, вид 0/2}.
+struct PayPersonId {
+    ok: i64,
+    number: str,
+    kind: str
+}
+
+fn pay_person_id_exact(egn: str, lnch: str) -> PayPersonId {
+    if len(egn) == 10 && pay_digits(egn) == egn {
+        return PayPersonId { ok: 1, number: egn, kind: "0" }
+    }
+    if len(lnch) == 10 && pay_digits(lnch) == lnch {
+        return PayPersonId { ok: 1, number: lnch, kind: "2" }
+    }
+    return PayPersonId { ok: 0, number: "", kind: "0" }
+}
+
+fn pay_eik_valid(eik: str) -> i64 {
+    if len(eik) >= 9 && len(eik) <= 13 && pay_digits(eik) == eik {
+        return 1
+    }
+    return 0
+}
+
+fn pay_first_nonempty(a: str, b: str) -> str {
+    if str_trim(a) != "" {
+        return str_trim(a)
+    }
+    return str_trim(b)
+}
+
+fn pay_range_ok(v: str, lo: i64, hi: i64) -> i64 {
+    let t = str_trim(v)
+    if t == "" || pay_digits(t) != t {
+        return 0
+    }
+    let n = parse_int(t)
+    if n >= lo && n <= hi {
+        return 1
+    }
+    return 0
+}
+
+fn pay_nssi_ro(raw: str) -> str {
+    let t = str_trim(raw)
+    if pay_range_ok(t, 1, 28) == 1 {
+        return int_to_str(parse_int(t))
+    }
+    return "1"
+}
+
+fn pay_nssi_ro_name(raw: str) -> str {
+    let t = str_trim(raw)
+    if t == "" || pay_digits(t) == t {
+        return "ТП на НОИ"
+    }
+    return t
+}
+
+struct PayName {
+    first: str,
+    middle: str,
+    last: str
+}
+
+fn pay_split_name(full: str) -> PayName {
+    let parts: Vec<str> = vec_new()
+    let toks = str_split(str_trim(full), " ")
+    let mut i: i64 = 0
+    while i < vec_len(toks) {
+        let t = str_trim(vec_get(toks, i))
+        if t != "" {
+            vec_push(parts, t)
+        }
+        i = i + 1
+    }
+    let n = vec_len(parts)
+    if n == 0 {
+        return PayName { first: "", middle: "", last: "" }
+    }
+    if n == 1 {
+        return PayName { first: vec_get(parts, 0), middle: "", last: "" }
+    }
+    if n == 2 {
+        return PayName { first: vec_get(parts, 0), middle: "", last: vec_get(parts, 1) }
+    }
+    let mut mid = ""
+    let mut k: i64 = 1
+    while k < n - 1 {
+        if mid != "" {
+            mid = concat(mid, " ")
+        }
+        mid = concat(mid, vec_get(parts, k))
+        k = k + 1
+    }
+    return PayName { first: vec_get(parts, 0), middle: mid, last: vec_get(parts, n - 1) }
+}
+
+struct PayDateParts {
+    day: str,
+    month: str,
+    year: str
+}
+
+fn pay_date_parts(iso: str) -> PayDateParts {
+    let p = dt_parse_iso(str_trim(iso))
+    if p.ok == 0 {
+        let d = dt_parse_iso("2026-01-01")
+        if d.ok == 1 {
+            return PayDateParts { day: "01", month: "01", year: "2026" }
+        }
+        return PayDateParts { day: "01", month: "01", year: "2026" }
+    }
+    return PayDateParts { day: dt_pad2(p.value.day), month: dt_pad2(p.value.month), year: int_to_str(p.value.year) }
+}
+
+fn pay_tpl_set(tpl: str, key: str, val: str) -> str {
+    let needle = concat(concat("{{", key), "}}")
+    return str_replace(tpl, needle, val)
+}
+
+fn pay_tpl_date(tpl: str, prefix: str, iso: str) -> str {
+    let dp = pay_date_parts(iso)
+    let mut t = pay_tpl_set(tpl, concat(prefix, "_DAY"), dp.day)
+    t = pay_tpl_set(t, concat(prefix, "_MONTH"), dp.month)
+    t = pay_tpl_set(t, concat(prefix, "_YEAR"), dp.year)
+    return t
+}
+
+fn pay_dec_intpart(d: Decimal) -> i64 {
+    let s = dec_to_string(d)
+    let dot = str_find(s, ".")
+    if dot >= 0 {
+        return parse_int(substr(s, 0, dot))
+    }
+    return parse_int(s)
+}
+
+struct PayStrRes {
+    ok: i64,
+    err: str,
+    val: str
+}
+
+// Фирмен ЕИК: настройките, иначе фирмата; валиден 9–13 цифри.
+fn pay_company_eik(db: OrmDb, company_id: i64) -> PayStrRes !IO !Net {
+    let cfg_eik = str_trim(pay_cfg_str(db, company_id, "eik")?)
+    let mut raw = cfg_eik
+    if raw == "" {
+        let cq = company_find(db, company_id)?
+        if orm_ok_q(cq) == 1 && orm_nrows(cq) > 0 {
+            raw = orm_cell_by(cq, 0, "eik")
+        }
+    }
+    let eik = pay_digits(raw)
+    if len(eik) < 9 || len(eik) > 13 {
+        return PayStrRes { ok: 0, err: "Невалиден ЕИК на фирмата (9–13 цифри).", val: "" }
+    }
+    return PayStrRes { ok: 1, err: "", val: eik }
+}

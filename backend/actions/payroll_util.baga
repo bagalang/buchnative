@@ -1,0 +1,496 @@
+// actions/payroll_util.baga — общи помощници за ТРЗ API-то: права + активна
+// фирма, четене на полета от JSON тялото, валидации, числа (bagadecimal) и
+// дати (chronobaga), сортиране на star резултати.
+
+import "../models/payroll_core.baga"
+import "payroll_sort.baga"
+import "active_company.baga"
+import "acl.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/action.baga"
+import "fmrbaga/jsonx.baga"
+import "ormbaga/orm.baga"
+import "std/json/json.baga"
+import "std/json/json_write.baga"
+import "std/str/str.baga"
+import "bagadecimal/src/decimal.baga"
+import "chronobaga/src/chrono.baga"
+
+// ── контекст: право + активна фирма ───────────────────────────────────────
+
+struct PayCtx {
+    ok: i64,
+    company_id: i64,
+    sub: str,
+    db: OrmDb,
+    out: FmrOut
+}
+
+fn pay_begin(ctx: FmrCtx, db: OrmDb, perm: str) -> PayCtx !IO !Net {
+    let auth = act_require_perm(ctx, db, perm)?
+    if auth.ok == 0 {
+        return PayCtx { ok: 0, company_id: 0, sub: "", db: db, out: auth.out }
+    }
+    if orm_ok_db(db) == 0 {
+        return PayCtx { ok: 0, company_id: 0, sub: auth.ctx.user_sub, db: db, out: act_err(db, 503, "database unavailable") }
+    }
+    let ac = active_company_id(db, auth.ctx.user_sub)?
+    if ac.id <= 0 {
+        return PayCtx { ok: 0, company_id: 0, sub: auth.ctx.user_sub, db: ac.db, out: act_err(ac.db, 422, "няма избрана активна фирма") }
+    }
+    return PayCtx { ok: 1, company_id: ac.id, sub: auth.ctx.user_sub, db: ac.db, out: act_ok(ac.db, jobj_new()) }
+}
+
+// ── JSON тяло ─────────────────────────────────────────────────────────────
+
+struct PayReq {
+    ok: i64,
+    doc: JsonDoc,
+    root: i64,
+    out: FmrOut
+}
+
+fn pay_req(ctx: FmrCtx, db: OrmDb) -> PayReq {
+    let body = jbody_parse_str(fmr_body(ctx))
+    if body.ok == 0 {
+        return PayReq { ok: 0, doc: body.doc, root: body.root, out: act_err(db, 400, body.err) }
+    }
+    let b = jbody_require_object(body)
+    if b.ok == 0 {
+        return PayReq { ok: 0, doc: b.doc, root: b.root, out: act_err(db, 400, b.err) }
+    }
+    return PayReq { ok: 1, doc: b.doc, root: b.root, out: act_err(db, 400, "unused") }
+}
+
+// ── четене на поле: липсва/Null → старoто; число/булево → текст ───────────
+
+fn pay_has(d: JsonDoc, root: i64, key: str) -> i64 {
+    if json_get(d, root, key) < 0 {
+        return 0
+    }
+    return 1
+}
+
+fn pay_s(d: JsonDoc, root: i64, key: str, cur: str) -> str {
+    let n = json_get(d, root, key)
+    if n < 0 {
+        return cur
+    }
+    let t = json_tag(d, n)
+    if t == 0 {
+        return cur
+    }
+    if t == 4 {
+        return json_str(d, n)
+    }
+    return json_serialize(d, n)
+}
+
+fn pay_int(d: JsonDoc, root: i64, key: str, cur: i64) -> i64 {
+    let n = json_get(d, root, key)
+    if n < 0 {
+        return cur
+    }
+    let t = json_tag(d, n)
+    if t == 0 {
+        return cur
+    }
+    if t == 3 || t == 4 {
+        let s = json_str(d, n)
+        if str_trim(s) == "" {
+            return cur
+        }
+        return parse_int(s)
+    }
+    if t == 2 {
+        return 1
+    }
+    if t == 1 {
+        return 0
+    }
+    return cur
+}
+
+fn pay_flag(d: JsonDoc, root: i64, key: str, cur: i64) -> i64 {
+    let n = json_get(d, root, key)
+    if n < 0 {
+        return cur
+    }
+    let t = json_tag(d, n)
+    if t == 1 {
+        return 0
+    }
+    if t == 2 {
+        return 1
+    }
+    if t == 3 {
+        return parse_int(json_str(d, n))
+    }
+    if t == 4 {
+        let s = str_trim(json_str(d, n))
+        if s == "1" || s == "true" {
+            return 1
+        }
+        if s == "0" || s == "false" {
+            return 0
+        }
+        return cur
+    }
+    return cur
+}
+
+fn pay_flag_s(v: i64) -> str {
+    if v == 0 {
+        return "0"
+    }
+    return "1"
+}
+
+// ── валидации и низови помощници ──────────────────────────────────────────
+
+fn pay_num_ok(s: str) -> i64 {
+    let t = str_trim(s)
+    if t == "" {
+        return 1
+    }
+    if dec_parse(t).ok == 1 {
+        return 1
+    }
+    return 0
+}
+
+fn pay_date_ok(s: str) -> i64 {
+    let t = str_trim(s)
+    if t == "" {
+        return 1
+    }
+    if dt_parse_iso(t).ok == 1 {
+        return 1
+    }
+    return 0
+}
+
+fn pay_ym_ok(s: str) -> i64 {
+    let t = str_trim(s)
+    if len(t) != 7 {
+        return 0
+    }
+    if char_at(t, 4) != 45 {
+        return 0
+    }
+    let y = parse_int(substr(t, 0, 4))
+    let m = parse_int(substr(t, 5, 7))
+    if y < 2000 || y > 2100 {
+        return 0
+    }
+    if m < 1 || m > 12 {
+        return 0
+    }
+    return 1
+}
+
+fn pay_digits(s: str) -> str {
+    let mut out = ""
+    let mut i: i64 = 0
+    let n = len(s)
+    while i < n {
+        let b = char_at(s, i)
+        if b >= 48 && b <= 57 {
+            out = concat(out, chr(b))
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn pay_clip(s: str, max: i64) -> str {
+    if len(s) <= max {
+        return s
+    }
+    return substr(s, 0, max)
+}
+
+// ── прилагане на полета към cols/vals ─────────────────────────────────────
+//
+// only_present=0 → пълният набор (за create/upsert); 1 → само изпратените
+// (за PATCH, липсващо поле не се пипа).
+
+fn pay_apply_strs(d: JsonDoc, root: i64, cols: Vec<str>, vals: Vec<str>, names: Vec<str>, defs: Vec<str>, only_present: i64) {
+    let mut i: i64 = 0
+    while i < vec_len(names) {
+        let name = vec_get(names, i)
+        let def = vec_get(defs, i)
+        if only_present == 0 || pay_has(d, root, name) == 1 {
+            let v = pay_s(d, root, name, def)
+            vec_push(cols, name)
+            vec_push(vals, str_trim(v))
+        }
+        i = i + 1
+    }
+}
+
+fn pay_bad_num(d: JsonDoc, root: i64, names: Vec<str>) -> str {
+    let mut i: i64 = 0
+    while i < vec_len(names) {
+        let name = vec_get(names, i)
+        if pay_has(d, root, name) == 1 {
+            let s = str_trim(pay_s(d, root, name, ""))
+            if pay_num_ok(s) == 0 {
+                return name
+            }
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+fn pay_bad_date(d: JsonDoc, root: i64, names: Vec<str>) -> str {
+    let mut i: i64 = 0
+    while i < vec_len(names) {
+        let name = vec_get(names, i)
+        if pay_has(d, root, name) == 1 {
+            let s = str_trim(pay_s(d, root, name, ""))
+            if pay_date_ok(s) == 0 {
+                return name
+            }
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+fn pay_get_val(cols: Vec<str>, vals: Vec<str>, name: str) -> str {
+    let mut i: i64 = 0
+    while i < vec_len(cols) {
+        if vec_get(cols, i) == name {
+            return vec_get(vals, i)
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+fn pay_set_val(cols: Vec<str>, vals: Vec<str>, name: str, value: str) {
+    let mut i: i64 = 0
+    while i < vec_len(cols) {
+        if vec_get(cols, i) == name {
+            vec_set(vals, i, value)
+            return
+        }
+        i = i + 1
+    }
+}
+
+fn pay_cat_ok(s: str) -> i64 {
+    if s == "third" || s == "manager" || s == "self_insured" || s == "first" {
+        return 1
+    }
+    if s == "second" || s == "teachers" || s == "state" || s == "judicial" {
+        return 1
+    }
+    return 0
+}
+
+fn pay_cat_norm(s: str) -> str {
+    if pay_cat_ok(s) == 1 {
+        return s
+    }
+    return "third"
+}
+
+fn pay_cat_code(s: str) -> str {
+    if s == "manager" {
+        return "10"
+    }
+    if s == "self_insured" {
+        return "12"
+    }
+    if s == "first" {
+        return "02"
+    }
+    if s == "second" {
+        return "03"
+    }
+    if s == "teachers" {
+        return "08"
+    }
+    if s == "state" {
+        return "05"
+    }
+    if s == "judicial" {
+        return "24"
+    }
+    return "01"
+}
+
+// ── числа: Decimal мащаб 1e6 (като Botyaga.Dec) ───────────────────────────
+
+fn pay_di(n: i64) -> Decimal {
+    return dec_from_i64(n)
+}
+
+fn pay_dround_i(d: Decimal) -> i64 {
+    let r = dec_round_dp(d, 0)
+    if r.ok == 1 {
+        return parse_int(dec_to_string(r.value))
+    }
+    return 0
+}
+
+fn pay_dec(s: str) -> Decimal {
+    let t = str_trim(s)
+    if t == "" {
+        return dec_zero()
+    }
+    let p = dec_parse(t)
+    if p.ok == 1 {
+        return p.value
+    }
+    return dec_zero()
+}
+
+fn pay_r2(d: Decimal) -> Decimal {
+    let r = dec_round_dp(d, 2)
+    if r.ok == 1 {
+        return r.value
+    }
+    return d
+}
+
+fn pay_money(d: Decimal) -> str {
+    return dec_to_string(pay_r2(d))
+}
+
+fn pay_qty(d: Decimal) -> str {
+    let r = dec_round_dp(d, 4)
+    if r.ok == 1 {
+        return dec_to_string(r.value)
+    }
+    return dec_to_string(d)
+}
+
+fn pay_dadd(a: Decimal, b: Decimal) -> Decimal {
+    let r = dec_add(a, b)
+    if r.ok == 1 {
+        return r.value
+    }
+    return a
+}
+
+fn pay_dsub(a: Decimal, b: Decimal) -> Decimal {
+    let r = dec_sub(a, b)
+    if r.ok == 1 {
+        return r.value
+    }
+    return a
+}
+
+fn pay_dmul(a: Decimal, b: Decimal) -> Decimal {
+    let r = dec_mul(a, b)
+    if r.ok == 1 {
+        return r.value
+    }
+    return dec_zero()
+}
+
+fn pay_ddiv(a: Decimal, b: Decimal) -> Decimal {
+    if dec_is_zero(b) == 1 {
+        return dec_zero()
+    }
+    let r = dec_div(a, b)
+    if r.ok == 1 {
+        return r.value
+    }
+    return dec_zero()
+}
+
+fn pay_hundred() -> Decimal {
+    return dec_parse("100").value
+}
+
+// Round to 2 dp after every intermediate step — както Kernel r2 в botyaga.
+fn pay_rmul(a: Decimal, b: Decimal) -> Decimal {
+    return pay_r2(pay_dmul(a, b))
+}
+
+fn pay_rmoney_pct(amount: Decimal, pct: Decimal) -> Decimal {
+    return pay_r2(pay_ddiv(pay_dmul(amount, pct), pay_hundred()))
+}
+
+// ── дати (ISO низове) ─────────────────────────────────────────────────────
+
+fn pay_days_in_month(y: i64, m: i64) -> i64 {
+    return dt_days_in_month(y, m)
+}
+
+fn pay_ymd_iso(y: i64, m: i64, d: i64) -> str {
+    return concat(int_to_str(y), concat("-", concat(dt_pad2(m), concat("-", dt_pad2(d)))))
+}
+
+fn pay_month_start(y: i64, m: i64) -> str {
+    return pay_ymd_iso(y, m, 1)
+}
+
+fn pay_month_end(y: i64, m: i64) -> str {
+    return pay_ymd_iso(y, m, pay_days_in_month(y, m))
+}
+
+fn pay_weekend_iso(s: str) -> i64 {
+    let p = dt_parse_iso(s)
+    if p.ok == 0 {
+        return 0
+    }
+    let w = dt_weekday(p.value)
+    if w == 6 || w == 7 {
+        return 1
+    }
+    return 0
+}
+
+fn pay_add_days(s: str, n: i64) -> str {
+    let p = dt_parse_iso(s)
+    if p.ok == 0 {
+        return s
+    }
+    let r = dt_add_days(p.value, n)
+    if r.ok == 0 {
+        return s
+    }
+    return dt_to_iso(r.value)
+}
+
+fn pay_day_num(s: str) -> i64 {
+    let p = dt_parse_iso(s)
+    if p.ok == 0 {
+        return 0
+    }
+    return p.value.day
+}
+
+// Брой делници (пон–пет) между две ISO дати включително.
+fn pay_weekdays_between(start: str, finish: str) -> i64 {
+    let a = dt_parse_iso(start)
+    let b = dt_parse_iso(finish)
+    if a.ok == 0 || b.ok == 0 {
+        return 0
+    }
+    if dt_gt(a.value, b.value) == 1 {
+        return 0
+    }
+    let mut d = a.value
+    let mut n: i64 = 0
+    while dt_le(d, b.value) == 1 {
+        let w = dt_weekday(d)
+        if w <= 5 {
+            n = n + 1
+        }
+        let nx = dt_add_days(d, 1)
+        if nx.ok == 0 {
+            return n
+        }
+        d = nx.value
+    }
+    return n
+}
+

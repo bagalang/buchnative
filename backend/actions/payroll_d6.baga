@@ -1,0 +1,156 @@
+// actions/payroll_d6.baga — НАП Декларация 6: вноски (вид 5) и данък (вид 8),
+// 59 полета, блок 1, comma-separated, CRLF, Windows-1251. Самоосигуряващи се
+// (код 12) не влизат — декларират се от самите лица.
+// Порт на Botyaga.Payroll.Declarations.D6.
+
+import "../models/payroll_pay.baga"
+import "payroll_decls.baga"
+import "payroll_util.baga"
+import "payroll_rates.baga"
+import "payroll_dates.baga"
+import "payroll_fmt.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/action.baga"
+import "fmrbaga/jsonx.baga"
+import "ormbaga/orm.baga"
+import "std/str/str.baga"
+import "bagadecimal/src/decimal.baga"
+
+fn pay_d6_employer_row(data: PayDeclData, row: i64) -> i64 {
+    let er = pay_decl_emp_row(data.empq, orm_cell_by_i64(data.resq, row, "employee_id"))
+    if pay_decl_insurance_code(data.empq, er) == "12" {
+        return 0
+    }
+    return 1
+}
+
+fn pay_d6_fund_sum(data: PayDeclData, keys: Vec<str>) -> Decimal {
+    let mut acc = dec_zero()
+    let mut i: i64 = 0
+    while i < orm_nrows(data.resq) {
+        if pay_d6_employer_row(data, i) == 1 {
+            let mut pct = dec_zero()
+            let mut k: i64 = 0
+            while k < vec_len(keys) {
+                pct = pay_dadd(pct, pay_dec(orm_cell_by(data.resq, i, vec_get(keys, k))))
+                k = k + 1
+            }
+            let base = pay_dec(orm_cell_by(data.resq, i, "insurance_base"))
+            acc = pay_dadd(acc, pay_r2(pay_ddiv(pay_dmul(base, pct), pay_hundred())))
+        }
+        i = i + 1
+    }
+    return acc
+}
+
+fn pay_d6_base(data: PayDeclData, year: i64, month: i64, date_str: str, kind: str, dev: str) -> Vec<str> !IO !Net {
+    let f: Vec<str> = vec_new()
+    let mut i: i64 = 0
+    while i < 59 {
+        vec_push(f, "")
+        i = i + 1
+    }
+    let mut name = str_trim(pay_cfg_str(data.db, data.company_id, "payroll_name"))
+    if name == "" {
+        name = pay_decl_company_field(data.companyq, data.has_company, "name")
+    }
+    vec_set(f, 0, pay_d1_quote(data.eik))
+    vec_set(f, 1, pay_d1_quote(name))
+    vec_set(f, 2, "0")
+    vec_set(f, 3, pay_d1_quote(pay_decl_company_field(data.companyq, data.has_company, "email")))
+    vec_set(f, 4, pay_d1_quote(pay_decl_company_field(data.companyq, data.has_company, "phone")))
+    vec_set(f, 5, "\"\"")
+    vec_set(f, 6, int_to_str(month))
+    vec_set(f, 7, int_to_str(year))
+    vec_set(f, 8, date_str)
+    vec_set(f, 9, "0")
+    vec_set(f, 10, kind)
+    vec_set(f, 58, pay_d1_quote(dev))
+    return f
+}
+
+fn pay_d6_next_month_25(year: i64, month: i64) -> str {
+    if month == 12 {
+        return concat("25/01/", int_to_str(year + 1))
+    }
+    return concat("25/", concat(dt_pad2(month + 1), concat("/", int_to_str(year))))
+}
+
+fn act_pay_d6(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let year = fmr_param_i64(ctx, "year")
+    let month = fmr_param_i64(ctx, "month")
+    let data = pay_decl_load(pc.db, pc.company_id, year, month)?
+    if data.ok == 0 {
+        return act_err(data.db, data.status, data.err)
+    }
+    if pay_eik_valid(data.eik) == 0 {
+        return act_err(data.db, 422, "Липсва валиден ЕИК на фирмата.")
+    }
+    let ts = pay_ts_now_parts()?
+    let dev = pay_decl_dev_eik(data.db, pc.company_id, data.eik)?
+    let k_doo: Vec<str> = vec_new()
+    vec_push(k_doo, "rate_employer_doo_pct")
+    vec_push(k_doo, "rate_employee_doo_pct")
+    vec_push(k_doo, "rate_employer_tzpb_pct")
+    let k_dzpo: Vec<str> = vec_new()
+    vec_push(k_dzpo, "rate_employer_dzpo_pct")
+    vec_push(k_dzpo, "rate_employee_dzpo_pct")
+    let k_zov: Vec<str> = vec_new()
+    vec_push(k_zov, "rate_employer_zov_pct")
+    vec_push(k_zov, "rate_employee_zov_pct")
+    let doo = pay_d6_fund_sum(data, k_doo)
+    let dzpo = pay_d6_fund_sum(data, k_dzpo)
+    let zov = pay_d6_fund_sum(data, k_zov)
+    let f = pay_d6_base(data, year, month, pay_d6_next_month_25(year, month), "5", dev)?
+    vec_set(f, 11, pay_decl_num(doo))
+    vec_set(f, 13, pay_decl_num(dzpo))
+    vec_set(f, 14, "0")
+    vec_set(f, 15, pay_decl_num(zov))
+    let lines: Vec<str> = vec_new()
+    vec_push(lines, pay_csv(f))
+    let out_bytes = pay_encode_lines(lines)
+    let fname = concat(concat("dec6-", data.eik), concat("-", concat(ts.compact_ts, ".txt")))
+    return pay_file_resp(data.db, out_bytes, "text/plain; charset=windows-1251", fname)
+}
+
+fn act_pay_d6_tax(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let year = fmr_param_i64(ctx, "year")
+    let month = fmr_param_i64(ctx, "month")
+    let data = pay_decl_load(pc.db, pc.company_id, year, month)?
+    if data.ok == 0 {
+        return act_err(data.db, data.status, data.err)
+    }
+    if pay_eik_valid(data.eik) == 0 {
+        return act_err(data.db, 422, "Липсва валиден ЕИК на фирмата.")
+    }
+    let mut tax = dec_zero()
+    let mut i: i64 = 0
+    while i < orm_nrows(data.resq) {
+        if pay_d6_employer_row(data, i) == 1 {
+            tax = pay_dadd(tax, pay_dec(orm_cell_by(data.resq, i, "income_tax")))
+        }
+        i = i + 1
+    }
+    if dec_le(tax, dec_zero()) == 1 {
+        return act_err(data.db, 422, "Няма удържан ДДФЛ за този месец.")
+    }
+    let ts = pay_ts_now_parts()?
+    let dev = pay_decl_dev_eik(data.db, pc.company_id, data.eik)?
+    let date_str = pay_dmy(pay_month_end(year, month))
+    let f = pay_d6_base(data, year, month, date_str, "8", dev)?
+    vec_set(f, 17, pay_decl_num(tax))
+    let lines: Vec<str> = vec_new()
+    vec_push(lines, pay_csv(f))
+    let out_bytes = pay_encode_lines(lines)
+    let fname = concat(concat("dec6-", data.eik), concat("-", concat(ts.compact_ts, ".txt")))
+    return pay_file_resp(data.db, out_bytes, "text/plain; charset=windows-1251", fname)
+}

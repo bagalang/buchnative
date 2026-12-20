@@ -103,6 +103,16 @@
 и сметка (код/име); контрагентът отива в записа и в кореспондиращия ред.
 Формати: OBB XML, camt.053, PostBank XML, MT-940, CSV.
 
+## ТРЗ (заплати)
+
+Менюто съдържа ТРЗ екраните (`/payroll`, `/payroll/employees`, `/positions`,
+`/calendar`, `/absences`, `/adjustments`, `/pay-items`, `/garnishments`,
+`/shifts`, `/schedules`, `/piece-cards`, `/civil-contracts`, `/runs`,
+`/reports`, `/timesheets`, `/vacations`, `/leave-schedule`, `/documents`,
+`/certificates`, `/mass-payments`, `/etz`, `/self-insured`, `/annual-reports`,
+`/settings`). Входните данни са по служител; изчислението е по месец, с
+преглед, статуси, РПВ в дневника и НАП/НОИ файлове (Д1/Д6/ЕТЗ/Прил.9/10).
+
 ## Списъци и действия
 
 Генеричният `CrudPage` (фирми, сметкоплан, контрагенти) има лента за търсене

@@ -1,0 +1,557 @@
+// actions/payroll_reports.baga — ТРЗ справки: присъствена ведомост (Форма 76),
+// остатъци отпуски, график на отпуските, регистър СОЛ и годишни справки по
+// чл. 73 ЗДДФЛ. Порт на Botyaga.Payroll.{Timesheets,Vacations,SelfInsured,Annual}.
+
+import "../models/payroll_pay.baga"
+import "../models/payroll_core.baga"
+import "payroll_util.baga"
+import "payroll_rates_core.baga"
+import "payroll_dates.baga"
+import "payroll_mod.baga"
+import "payroll_absgarn.baga"
+import "payroll_fmt.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/action.baga"
+import "fmrbaga/jsonx.baga"
+import "ormbaga/orm.baga"
+import "std/str/str.baga"
+import "bagadecimal/src/decimal.baga"
+import "chronobaga/src/chrono.baga"
+
+fn pay_ts_type_code(t: str) -> str {
+    if pay_sick_type(t) == 1 {
+        return "Б"
+    }
+    if t == "paid_leave" {
+        return "О"
+    }
+    if t == "unpaid_leave" {
+        return "Н"
+    }
+    if t == "maternity" {
+        return "М"
+    }
+    if t == "childcare" {
+        return "Г"
+    }
+    return "Д"
+}
+
+fn pay_ts_absence_code(aq: OrmQuery, emp_id: i64, iso: str) -> str {
+    let mut i: i64 = 0
+    while i < orm_nrows(aq) {
+        if orm_cell_by_i64(aq, i, "employee_id") == emp_id && orm_cell_by(aq, i, "absence_type") == "paid_leave" {
+            let sd = orm_cell_by(aq, i, "start_date")
+            let ed = orm_cell_by(aq, i, "end_date")
+            if kv_strcmp(sd, iso) <= 0 && kv_strcmp(ed, iso) >= 0 {
+                return pay_ts_type_code(orm_cell_by(aq, i, "absence_type"))
+            }
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+// GET /v1/payroll/timesheet?year&month
+fn act_pay_timesheet(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let year = parse_int(fmr_query(ctx, "year"))
+    let month = parse_int(fmr_query(ctx, "month"))
+    if year < 2000 || year > 2100 || month < 1 || month > 12 {
+        return act_err(pc.db, 422, "Невалиден период.")
+    }
+    let ms = pay_month_start(year, month)
+    let me = pay_month_end(year, month)
+    let days = pay_days_in_month(year, month)
+    let wdmap = pay_workday_map(pc.db, pc.company_id, year, year)?
+    let work_days = pay_month_work_days(pc.db, pc.company_id, year, month)?
+    let aq = pay_abs_by_company(pc.db, pc.company_id)?
+    let empq = pay_employees_by_company(pc.db, pc.company_id)?
+    if orm_ok_q(aq) == 0 || orm_ok_q(empq) == 0 {
+        return act_err(pc.db, 500, "не можаха да се заредят ТРЗ данните")
+    }
+    let idx = pay_sorted_idx(empq, "employee_number", 0, 0)
+    let mut rows = jarr_new()
+    let mut i: i64 = 0
+    while i < vec_len(idx) {
+        let erow = vec_get(idx, i)
+        let hire = orm_cell_by(empq, erow, "hire_date")
+        let dis = orm_cell_by(empq, erow, "dismissal_date")
+        let active = orm_cell_by_i64(empq, erow, "is_active")
+        let mut keep: i64 = 1
+        if hire != "" && kv_strcmp(hire, me) > 0 {
+            keep = 0
+        }
+        if dis != "" && kv_strcmp(dis, ms) < 0 {
+            keep = 0
+        }
+        if active != 1 && dis == "" {
+            keep = 0
+        }
+        if keep == 1 {
+            let eid = orm_cell_by_i64(empq, erow, "id")
+            let mut codes = jarr_new()
+            let mut cw: i64 = 0
+            let mut cp: i64 = 0
+            let mut cs: i64 = 0
+            let mut cu: i64 = 0
+            let mut co: i64 = 0
+            let mut d: i64 = 1
+            while d <= days {
+                let iso = pay_ymd_iso(year, month, d)
+                let mut code = pay_ts_absence_code(aq, eid, iso)
+                if code == "" {
+                    if pay_wd_is(wdmap, iso) == 1 {
+                        code = "Р"
+                    } else {
+                        code = "П"
+                    }
+                }
+                codes = jarr_str(codes, code)
+                if code == "Р" {
+                    cw = cw + 1
+                }
+                if code == "О" {
+                    cp = cp + 1
+                }
+                if code == "Б" {
+                    cs = cs + 1
+                }
+                if code == "Н" {
+                    cu = cu + 1
+                }
+                if code != "Р" && code != "О" && code != "Б" && code != "Н" && code != "П" {
+                    co = co + 1
+                }
+                d = d + 1
+            }
+            let mut o = jobj_new()
+            o = jobj_i64(o, "employee_id", eid)
+            o = jobj_str(o, "employee_number", orm_cell_by(empq, erow, "employee_number"))
+            o = jobj_str(o, "employee_name", pay_upcase(pay_emp_full_name(empq, erow)))
+            o = jobj_str(o, "position", orm_cell_by(empq, erow, "position"))
+            o = jobj_arr(o, "days", codes)
+            o = jobj_i64(o, "worked_days", cw)
+            o = jobj_i64(o, "paid_leave_days", cp)
+            o = jobj_i64(o, "sick_days", cs)
+            o = jobj_i64(o, "unpaid_days", cu)
+            o = jobj_i64(o, "other_days", co)
+            rows = jarr_obj(rows, o)
+        }
+        i = i + 1
+    }
+    let mut o = jobj_new()
+    o = jobj_i64(o, "year", year)
+    o = jobj_i64(o, "month", month)
+    o = jobj_i64(o, "days_in_month", days)
+    o = jobj_i64(o, "work_days", work_days)
+    o = jobj_arr(o, "rows", rows)
+    return act_ok(pc.db, o)
+}
+
+fn pay_vac_used_days(aq: OrmQuery, emp_id: i64, year_start: str, year_end: str) -> Decimal {
+    let mut acc = dec_zero()
+    let mut i: i64 = 0
+    while i < orm_nrows(aq) {
+        if orm_cell_by_i64(aq, i, "employee_id") == emp_id && orm_cell_by(aq, i, "absence_type") == "paid_leave" {
+            let sd = orm_cell_by(aq, i, "start_date")
+            let ed = orm_cell_by(aq, i, "end_date")
+            if kv_strcmp(sd, year_start) >= 0 && kv_strcmp(ed, year_end) <= 0 {
+                acc = pay_dadd(acc, pay_dec(orm_cell_by(aq, i, "days")))
+            } else {
+                let mut from = sd
+                if kv_strcmp(from, year_start) < 0 {
+                    from = year_start
+                }
+                let mut to = ed
+                if kv_strcmp(to, year_end) > 0 {
+                    to = year_end
+                }
+                acc = pay_dadd(acc, pay_di(pay_weekdays_between(from, to)))
+            }
+        }
+        i = i + 1
+    }
+    return acc
+}
+
+// GET /v1/payroll/vacations?year
+fn act_pay_vacations(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let year = parse_int(fmr_query(ctx, "year"))
+    if year < 2000 || year > 2100 {
+        return act_err(pc.db, 422, "Невалидна година.")
+    }
+    let ys = concat(int_to_str(year), "-01-01")
+    let ye = concat(int_to_str(year), "-12-31")
+    let aq = pay_abs_by_company(pc.db, pc.company_id)?
+    let empq = pay_employees_by_company(pc.db, pc.company_id)?
+    if orm_ok_q(aq) == 0 || orm_ok_q(empq) == 0 {
+        return act_err(pc.db, 500, "не можаха да се заредят ТРЗ данните")
+    }
+    let idx = pay_sorted_idx(empq, "employee_number", 0, 0)
+    let mut rows = jarr_new()
+    let mut i: i64 = 0
+    while i < vec_len(idx) {
+        let erow = vec_get(idx, i)
+        let hire = orm_cell_by(empq, erow, "hire_date")
+        let dis = orm_cell_by(empq, erow, "dismissal_date")
+        let mut keep: i64 = 1
+        if hire != "" && kv_strcmp(hire, ye) > 0 {
+            keep = 0
+        }
+        if dis != "" && kv_strcmp(dis, ys) < 0 {
+            keep = 0
+        }
+        if keep == 1 {
+            let eid = orm_cell_by_i64(empq, erow, "id")
+            let mut months: i64 = 0
+            let mut m: i64 = 1
+            while m <= 12 {
+                let ms = pay_month_start(year, m)
+                let me = pay_month_end(year, m)
+                let mut okm: i64 = 1
+                if hire != "" && kv_strcmp(hire, me) > 0 {
+                    okm = 0
+                }
+                if dis != "" && kv_strcmp(dis, ms) < 0 {
+                    okm = 0
+                }
+                if okm == 1 {
+                    months = months + 1
+                }
+                m = m + 1
+            }
+            let mut annual: i64 = orm_cell_by_i64(empq, erow, "etz_vacation_days")
+            if annual <= 0 {
+                annual = 20
+            }
+            let mut entitled = pay_di(annual)
+            if months < 12 {
+                entitled = pay_r2(pay_ddiv(pay_dmul(pay_di(annual), pay_di(months)), pay_di(12)))
+            }
+            let used = pay_r2(pay_vac_used_days(aq, eid, ys, ye))
+            let remaining = pay_r2(pay_dsub(entitled, used))
+            let mut o = jobj_new()
+            o = jobj_i64(o, "employee_id", eid)
+            o = jobj_str(o, "employee_number", orm_cell_by(empq, erow, "employee_number"))
+            o = jobj_str(o, "employee_name", pay_emp_full_name(empq, erow))
+            o = jobj_str(o, "position", orm_cell_by(empq, erow, "position"))
+            o = jobj_str(o, "hire_date", hire)
+            o = jobj_str(o, "dismissal_date", dis)
+            o = jobj_i64(o, "annual_days", annual)
+            o = jobj_i64(o, "employed_months", months)
+            o = jobj_str(o, "entitled_days", pay_money(entitled))
+            o = jobj_str(o, "used_days", pay_money(used))
+            o = jobj_str(o, "remaining_days", pay_money(remaining))
+            rows = jarr_obj(rows, o)
+        }
+        i = i + 1
+    }
+    let mut o = jobj_new()
+    o = jobj_i64(o, "year", year)
+    o = jobj_arr(o, "rows", rows)
+    return act_ok(pc.db, o)
+}
+
+// GET /v1/payroll/leave-schedule?year
+fn act_pay_leave_schedule(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let year = parse_int(fmr_query(ctx, "year"))
+    if year < 2000 || year > 2100 {
+        return act_err(pc.db, 422, "Невалидна година.")
+    }
+    let ys = concat(int_to_str(year), "-01-01")
+    let ye = concat(int_to_str(year), "-12-31")
+    let wdmap = pay_workday_map(pc.db, pc.company_id, year, year)?
+    let aq = pay_abs_by_company(pc.db, pc.company_id)?
+    let empq = pay_employees_by_company(pc.db, pc.company_id)?
+    if orm_ok_q(aq) == 0 || orm_ok_q(empq) == 0 {
+        return act_err(pc.db, 500, "не можаха да се заредят ТРЗ данните")
+    }
+    let idx = pay_sorted_idx(empq, "employee_number", 0, 0)
+    let mut rows = jarr_new()
+    let mut i: i64 = 0
+    while i < vec_len(idx) {
+        let erow = vec_get(idx, i)
+        let eid = orm_cell_by_i64(empq, erow, "id")
+        let mut months = jarr_new()
+        let mut total: i64 = 0
+        let mut m: i64 = 1
+        while m <= 12 {
+            let ms = pay_month_start(year, m)
+            let me = pay_month_end(year, m)
+            let mut cnt: i64 = 0
+            let mut a: i64 = 0
+            while a < orm_nrows(aq) {
+                if orm_cell_by_i64(aq, a, "employee_id") == eid && orm_cell_by(aq, a, "absence_type") == "paid_leave" {
+                    let sd = orm_cell_by(aq, a, "start_date")
+                    let ed = orm_cell_by(aq, a, "end_date")
+                    if kv_strcmp(sd, ye) <= 0 && kv_strcmp(ed, ys) >= 0 {
+                        let mut from = sd
+                        if kv_strcmp(from, ms) < 0 {
+                            from = ms
+                        }
+                        let mut to = ed
+                        if kv_strcmp(to, me) > 0 {
+                            to = me
+                        }
+                        if kv_strcmp(from, to) <= 0 {
+                            cnt = cnt + pay_wd_range(wdmap, from, to)
+                        }
+                    }
+                }
+                a = a + 1
+            }
+            months = jarr_i64(months, cnt)
+            total = total + cnt
+            m = m + 1
+        }
+        if total > 0 {
+            let mut o = jobj_new()
+            o = jobj_i64(o, "employee_id", eid)
+            o = jobj_str(o, "employee_number", orm_cell_by(empq, erow, "employee_number"))
+            o = jobj_str(o, "employee_name", pay_emp_full_name(empq, erow))
+            o = jobj_str(o, "position", orm_cell_by(empq, erow, "position"))
+            o = jobj_arr(o, "months", months)
+            o = jobj_i64(o, "total_days", total)
+            rows = jarr_obj(rows, o)
+        }
+        i = i + 1
+    }
+    let mut o = jobj_new()
+    o = jobj_i64(o, "year", year)
+    o = jobj_arr(o, "rows", rows)
+    return act_ok(pc.db, o)
+}
+
+// GET /v1/payroll/self-insured?year
+fn act_pay_self_insured(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let year = parse_int(fmr_query(ctx, "year"))
+    if year < 2000 || year > 2100 {
+        return act_err(pc.db, 422, "Невалидна година.")
+    }
+    let empq = pay_employees_by_company(pc.db, pc.company_id)?
+    if orm_ok_q(empq) == 0 {
+        return act_err(orm_db_q(empq), 500, orm_err_q(empq))
+    }
+    let mut d = orm_db_q(empq)
+    let idx = pay_sorted_idx(empq, "employee_number", 0, 0)
+    let mut rows = jarr_new()
+    let mut i: i64 = 0
+    while i < vec_len(idx) {
+        let erow = vec_get(idx, i)
+        if orm_cell_by(empq, erow, "insurance_category") == "self_insured" && orm_cell_by_i64(empq, erow, "is_active") == 1 {
+            let base = pay_dec(orm_cell_by(empq, erow, "base_salary"))
+            let mut coverage = orm_cell_by(empq, erow, "self_coverage")
+            if coverage == "" {
+                coverage = "all_risks"
+            }
+            let mut months = jarr_new()
+            let mut s_doo = dec_zero()
+            let mut s_dzpo = dec_zero()
+            let mut s_zov = dec_zero()
+            let mut s_tot = dec_zero()
+            let mut warn: i64 = 0
+            let mut m: i64 = 1
+            while m <= 12 {
+                let date = concat(int_to_str(year), concat("-", concat(dt_pad2(m), "-01")))
+                let rates = pay_rates_resolve(d, pc.company_id, "self_insured", orm_cell_by(empq, erow, "birth_date"), date)?
+                d = rates.db
+                let mut cut = dec_zero()
+                if coverage == "pension_only" {
+                    cut = pay_dec("3.5")
+                }
+                let mut doo_pct = pay_dsub(pay_dsub(pay_dec(rates.employee_doo_pct), pay_dec(rates.employee_dzpo_pct)), cut)
+                if dec_is_negative(doo_pct) == 1 {
+                    doo_pct = dec_zero()
+                }
+                let floor = pay_dec(pay_mod_sol_min(date))
+                let mut b = base
+                if dec_gt(floor, b) == 1 {
+                    b = floor
+                }
+                let cap = pay_dec(pay_thresholds_max(date))
+                if dec_gt(cap, dec_zero()) == 1 && dec_gt(b, cap) == 1 {
+                    b = cap
+                }
+                let doo = pay_r2(pay_ddiv(pay_dmul(b, doo_pct), pay_hundred()))
+                let dzpo = pay_r2(pay_ddiv(pay_dmul(b, pay_dec(rates.employee_dzpo_pct)), pay_hundred()))
+                let zov = pay_r2(pay_ddiv(pay_dmul(b, pay_dec(rates.employee_zov_pct)), pay_hundred()))
+                let tot = pay_r2(pay_dadd(pay_dadd(doo, dzpo), zov))
+                if rates.insurance_category != "self_insured" {
+                    warn = 1
+                }
+                let mut mo = jobj_new()
+                mo = jobj_i64(mo, "month", m)
+                mo = jobj_str(mo, "base", pay_money(b))
+                mo = jobj_str(mo, "doo", pay_money(doo))
+                mo = jobj_str(mo, "dzpo", pay_money(dzpo))
+                mo = jobj_str(mo, "zov", pay_money(zov))
+                mo = jobj_str(mo, "total", pay_money(tot))
+                months = jarr_obj(months, mo)
+                s_doo = pay_dadd(s_doo, doo)
+                s_dzpo = pay_dadd(s_dzpo, dzpo)
+                s_zov = pay_dadd(s_zov, zov)
+                s_tot = pay_dadd(s_tot, tot)
+                m = m + 1
+            }
+            let mut o = jobj_new()
+            o = jobj_i64(o, "employee_id", orm_cell_by_i64(empq, erow, "id"))
+            o = jobj_str(o, "employee_number", orm_cell_by(empq, erow, "employee_number"))
+            o = jobj_str(o, "name", pay_emp_full_name(empq, erow))
+            o = jobj_str(o, "egn", orm_cell_by(empq, erow, "egn"))
+            o = jobj_str(o, "birth_date", orm_cell_by(empq, erow, "birth_date"))
+            o = jobj_str(o, "coverage", coverage)
+            o = jobj_str(o, "base", pay_money(base))
+            o = jobj_arr(o, "months", months)
+            o = jobj_str(o, "annual_doo", pay_money(s_doo))
+            o = jobj_str(o, "annual_dzpo", pay_money(s_dzpo))
+            o = jobj_str(o, "annual_zov", pay_money(s_zov))
+            o = jobj_str(o, "annual_total", pay_money(s_tot))
+            o = jobj_bool(o, "rate_warning", warn)
+            rows = jarr_obj(rows, o)
+        }
+        i = i + 1
+    }
+    let mut o = jobj_new()
+    o = jobj_i64(o, "year", year)
+    o = jobj_arr(o, "rows", rows)
+    return act_ok(d, o)
+}
+
+// GET /v1/payroll/annual-reports?year
+fn act_pay_annual_reports(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let year = parse_int(fmr_query(ctx, "year"))
+    if year < 2000 || year > 2100 {
+        return act_err(pc.db, 422, "Невалидна година.")
+    }
+    let runs_q = pay_runs_by_company(pc.db, pc.company_id)?
+    let empq = pay_employees_by_company(pc.db, pc.company_id)?
+    let resq = kv_where_star(pc.db, pay_results_table(), "company_id", int_to_str(pc.company_id))?
+    if orm_ok_q(runs_q) == 0 || orm_ok_q(empq) == 0 || orm_ok_q(resq) == 0 {
+        return act_err(pc.db, 500, "не можаха да се заредят ТРЗ данните")
+    }
+    // run_id → month за годината
+    let rmonths: Map<i64, i64> = map_new()
+    let mut ri: i64 = 0
+    while ri < orm_nrows(runs_q) {
+        if orm_cell_by_i64(runs_q, ri, "year") == year {
+            map_set(rmonths, orm_cell_by_i64(runs_q, ri, "id"), orm_cell_by_i64(runs_q, ri, "month"))
+        }
+        ri = ri + 1
+    }
+    let idx = pay_sorted_idx(empq, "employee_number", 0, 0)
+    let mut rows = jarr_new()
+    let mut i: i64 = 0
+    while i < vec_len(idx) {
+        let erow = vec_get(idx, i)
+        let eid = orm_cell_by_i64(empq, erow, "id")
+        let mut months = jarr_new()
+        let mut t_wd: i64 = 0
+        let mut t_worked = dec_zero()
+        let mut t_gross = dec_zero()
+        let mut t_base = dec_zero()
+        let mut t_emp = dec_zero()
+        let mut t_taxb = dec_zero()
+        let mut t_tax = dec_zero()
+        let mut t_net = dec_zero()
+        let mut any_gross: i64 = 0
+        let mut m: i64 = 1
+        while m <= 12 {
+            let mut wd: i64 = 0
+            let mut worked = ""
+            let mut gross = dec_zero()
+            let mut ibase = dec_zero()
+            let mut eins = dec_zero()
+            let mut tbase = dec_zero()
+            let mut tax = dec_zero()
+            let mut net = dec_zero()
+            let mut r: i64 = 0
+            while r < orm_nrows(resq) {
+                if orm_cell_by_i64(resq, r, "employee_id") == eid {
+                    let rid = orm_cell_by_i64(resq, r, "run_id")
+                    if map_has(rmonths, rid) == 1 && map_get(rmonths, rid) == m {
+                        wd = wd + orm_cell_by_i64(resq, r, "work_days")
+                        let wk = orm_cell_by(resq, r, "worked_days")
+                        if worked == "" {
+                            worked = wk
+                        }
+                        gross = pay_dadd(gross, pay_dec(orm_cell_by(resq, r, "gross_pay")))
+                        ibase = pay_dadd(ibase, pay_dec(orm_cell_by(resq, r, "insurance_base")))
+                        eins = pay_dadd(eins, pay_dec(orm_cell_by(resq, r, "employee_insurance")))
+                        tbase = pay_dadd(tbase, pay_dec(orm_cell_by(resq, r, "tax_base")))
+                        tax = pay_dadd(tax, pay_dec(orm_cell_by(resq, r, "income_tax")))
+                        net = pay_dadd(net, pay_dec(orm_cell_by(resq, r, "net_pay")))
+                    }
+                }
+                r = r + 1
+            }
+            if dec_gt(gross, dec_zero()) == 1 {
+                any_gross = 1
+            }
+            let mut mo = jobj_new()
+            mo = jobj_i64(mo, "month", m)
+            mo = jobj_str(mo, "work_days", int_to_str(wd))
+            mo = jobj_str(mo, "worked_days", worked)
+            mo = jobj_str(mo, "gross_pay", pay_money(gross))
+            mo = jobj_str(mo, "insurance_base", pay_money(ibase))
+            mo = jobj_str(mo, "employee_insurance", pay_money(eins))
+            mo = jobj_str(mo, "tax_base", pay_money(tbase))
+            mo = jobj_str(mo, "income_tax", pay_money(tax))
+            mo = jobj_str(mo, "net_pay", pay_money(net))
+            months = jarr_obj(months, mo)
+            t_wd = t_wd + wd
+            t_worked = pay_dadd(t_worked, pay_dec(worked))
+            t_gross = pay_dadd(t_gross, gross)
+            t_base = pay_dadd(t_base, ibase)
+            t_emp = pay_dadd(t_emp, eins)
+            t_taxb = pay_dadd(t_taxb, tbase)
+            t_tax = pay_dadd(t_tax, tax)
+            t_net = pay_dadd(t_net, net)
+            m = m + 1
+        }
+        if any_gross == 1 {
+            let mut totals = jobj_new()
+            totals = jobj_str(totals, "work_days", int_to_str(t_wd))
+            totals = jobj_str(totals, "worked_days", pay_money(t_worked))
+            totals = jobj_str(totals, "gross_pay", pay_money(t_gross))
+            totals = jobj_str(totals, "insurance_base", pay_money(t_base))
+            totals = jobj_str(totals, "employee_insurance", pay_money(t_emp))
+            totals = jobj_str(totals, "tax_base", pay_money(t_taxb))
+            totals = jobj_str(totals, "income_tax", pay_money(t_tax))
+            totals = jobj_str(totals, "net_pay", pay_money(t_net))
+            let mut o = jobj_new()
+            o = jobj_i64(o, "employee_id", eid)
+            o = jobj_str(o, "employee_number", orm_cell_by(empq, erow, "employee_number"))
+            o = jobj_str(o, "name", pay_emp_full_name(empq, erow))
+            o = jobj_str(o, "egn", orm_cell_by(empq, erow, "egn"))
+            o = jobj_arr(o, "months", months)
+            o = jobj_obj(o, "totals", totals)
+            rows = jarr_obj(rows, o)
+        }
+        i = i + 1
+    }
+    let mut o = jobj_new()
+    o = jobj_i64(o, "year", year)
+    o = jobj_arr(o, "rows", rows)
+    return act_ok(orm_db_q(resq), o)
+}

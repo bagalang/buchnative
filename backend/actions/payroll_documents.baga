@@ -1,0 +1,238 @@
+// actions/payroll_documents.baga — документи по шаблони (трудов договор,
+// споразумение, заповеди, предизвестие): данни (data_json) + контекст за
+// префил от фирмата. Порт на Botyaga.Payroll.Documents.
+
+import "../models/payroll_extra.baga"
+import "payroll_util.baga"
+import "payroll_rates_core.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/action.baga"
+import "fmrbaga/jsonx.baga"
+import "ormbaga/orm.baga"
+import "std/json/json.baga"
+import "std/str/str.baga"
+
+fn pay_doc_kinds() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "tr_dog")
+    vec_push(v, "dop_spor")
+    vec_push(v, "zap_otpusk")
+    vec_push(v, "zap_prekratjavane")
+    vec_push(v, "predizvestie")
+    return v
+}
+
+fn pay_doc_kind_ok(k: str) -> i64 {
+    return pay_list_has(pay_doc_kinds(), k)
+}
+
+fn pay_doc_data_text(d: JsonDoc, root: i64, existing: str) -> str {
+    let n = json_get(d, root, "data_json")
+    if n < 0 {
+        return existing
+    }
+    if json_tag(d, n) == 0 {
+        return "{}"
+    }
+    return json_serialize(d, n)
+}
+
+fn act_pay_documents_index(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let emp_id = parse_int(fmr_query(ctx, "employee_id"))
+    let eq = pay_find_owned(pc.db, pay_employees_table(), emp_id, pc.company_id)?
+    if orm_ok_q(eq) == 0 || orm_nrows(eq) < 1 {
+        return act_404(pc.db, "служителят не е намерен")
+    }
+    let q = pay_docs_by_employee(pc.db, pc.company_id, emp_id)?
+    if orm_ok_q(q) == 0 {
+        return act_err(orm_db_q(q), 500, orm_err_q(q))
+    }
+    let arr = pay_arr_sorted(q, pay_doc_ints(), pay_doc_raws(), "id", 1, 1)
+    return act_json(orm_db_q(q), 200, jarr_encode(arr))
+}
+
+fn act_pay_documents_create(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let rq = pay_req(ctx, pc.db)
+    if rq.ok == 0 {
+        return rq.out
+    }
+    let emp_id = pay_int(rq.doc, rq.root, "employee_id", 0)
+    let eq = pay_find_owned(pc.db, pay_employees_table(), emp_id, pc.company_id)?
+    if orm_ok_q(eq) == 0 || orm_nrows(eq) < 1 {
+        return act_404(pc.db, "служителят не е намерен")
+    }
+    let kind = str_trim(pay_s(rq.doc, rq.root, "kind", ""))
+    if kind == "" {
+        return act_err(pc.db, 422, "kind: е задължителен")
+    }
+    if pay_doc_kind_ok(kind) == 0 {
+        return act_err(pc.db, 422, "kind: невалиден вид документ")
+    }
+    let title = pay_s(rq.doc, rq.root, "title", "")
+    let doc_number = pay_s(rq.doc, rq.root, "doc_number", "")
+    let doc_date = str_trim(pay_s(rq.doc, rq.root, "doc_date", ""))
+    if pay_date_ok(doc_date) == 0 {
+        return act_err(pc.db, 422, "doc_date: невалидна дата (ГГГГ-ММ-ДД)")
+    }
+    let data_json = pay_doc_data_text(rq.doc, rq.root, "{}")
+    let cols: Vec<str> = vec_new()
+    let vals: Vec<str> = vec_new()
+    vec_push(cols, "company_id")
+    vec_push(vals, int_to_str(pc.company_id))
+    vec_push(cols, "employee_id")
+    vec_push(vals, int_to_str(emp_id))
+    vec_push(cols, "kind")
+    vec_push(vals, kind)
+    vec_push(cols, "title")
+    vec_push(vals, title)
+    vec_push(cols, "doc_number")
+    vec_push(vals, doc_number)
+    vec_push(cols, "doc_date")
+    vec_push(vals, doc_date)
+    vec_push(cols, "data_json")
+    vec_push(vals, data_json)
+    vec_push(cols, "created_at")
+    vec_push(vals, kv_now_iso()?)
+    let ins = pay_insert(pc.db, pay_docs_table(), cols, vals)?
+    if orm_ok_q(ins) == 0 {
+        return act_err(orm_db_q(ins), 500, "document insert failed")
+    }
+    let nid = orm_cell_by_i64(ins, 0, "id")
+    let q = pay_find_star(orm_db_q(ins), pay_docs_table(), nid)?
+    return act_created(orm_db_q(q), pay_doc_json(q, 0))
+}
+
+fn act_pay_documents_update(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let id = fmr_param_i64(ctx, "id")
+    if id <= 0 {
+        return act_err(pc.db, 400, "invalid id")
+    }
+    let rq = pay_req(ctx, pc.db)
+    if rq.ok == 0 {
+        return rq.out
+    }
+    let q = pay_find_owned(pc.db, pay_docs_table(), id, pc.company_id)?
+    if orm_ok_q(q) == 0 || orm_nrows(q) < 1 {
+        return act_404(pc.db, "документът не е намерен")
+    }
+    let cols: Vec<str> = vec_new()
+    let vals: Vec<str> = vec_new()
+    let kind_in = pay_s(rq.doc, rq.root, "kind", orm_cell_by(q, 0, "kind"))
+    if pay_doc_kind_ok(str_trim(kind_in)) == 0 {
+        return act_err(pc.db, 422, "kind: невалиден вид документ")
+    }
+    if pay_has(rq.doc, rq.root, "kind") == 1 {
+        vec_push(cols, "kind")
+        vec_push(vals, str_trim(kind_in))
+    }
+    if pay_has(rq.doc, rq.root, "title") == 1 {
+        vec_push(cols, "title")
+        vec_push(vals, pay_s(rq.doc, rq.root, "title", ""))
+    }
+    if pay_has(rq.doc, rq.root, "doc_number") == 1 {
+        vec_push(cols, "doc_number")
+        vec_push(vals, pay_s(rq.doc, rq.root, "doc_number", ""))
+    }
+    if pay_has(rq.doc, rq.root, "doc_date") == 1 {
+        let dd = str_trim(pay_s(rq.doc, rq.root, "doc_date", ""))
+        if pay_date_ok(dd) == 0 {
+            return act_err(pc.db, 422, "doc_date: невалидна дата (ГГГГ-ММ-ДД)")
+        }
+        vec_push(cols, "doc_date")
+        vec_push(vals, dd)
+    }
+    if pay_has(rq.doc, rq.root, "data_json") == 1 {
+        let mut cur = orm_cell_by(q, 0, "data_json")
+        if cur == "" {
+            cur = "{}"
+        }
+        vec_push(cols, "data_json")
+        vec_push(vals, pay_doc_data_text(rq.doc, rq.root, cur))
+    }
+    if vec_len(cols) == 0 {
+        return act_ok(orm_db_q(q), pay_doc_json(q, 0))
+    }
+    let up = pay_update(pc.db, pay_docs_table(), id, cols, vals)?
+    if orm_ok(up) == 0 {
+        return act_err(orm_db_exec(up), 500, orm_err_exec(up))
+    }
+    let q2 = pay_find_star(orm_db_exec(up), pay_docs_table(), id)?
+    return act_ok(orm_db_q(q2), pay_doc_json(q2, 0))
+}
+
+fn act_pay_documents_delete(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let id = fmr_param_i64(ctx, "id")
+    if id <= 0 {
+        return act_err(pc.db, 400, "invalid id")
+    }
+    let q = pay_find_owned(pc.db, pay_docs_table(), id, pc.company_id)?
+    if orm_ok_q(q) == 0 || orm_nrows(q) < 1 {
+        return act_404(pc.db, "документът не е намерен")
+    }
+    let del = pay_delete(pc.db, pay_docs_table(), id)?
+    if orm_ok(del) == 0 {
+        return act_err(orm_db_exec(del), 500, orm_err_exec(del))
+    }
+    return act_no_content(orm_db_exec(del))
+}
+
+fn pay_doc_pick(a: str, b: str) -> str {
+    if str_trim(a) != "" {
+        return a
+    }
+    return b
+}
+
+fn act_pay_doc_context(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let cq = company_find(pc.db, pc.company_id)?
+    let mut has_c: i64 = 0
+    if orm_ok_q(cq) == 1 && orm_nrows(cq) > 0 {
+        has_c = 1
+    }
+    let mut cname = ""
+    let mut ceik = ""
+    let mut caddr = ""
+    let mut ccity = ""
+    let mut mgr = ""
+    let mut mgregn = ""
+    let mut acc = ""
+    if has_c == 1 {
+        cname = orm_cell_by(cq, 0, "name")
+        ceik = orm_cell_by(cq, 0, "eik")
+        caddr = orm_cell_by(cq, 0, "address")
+        ccity = orm_cell_by(cq, 0, "city")
+        mgr = orm_cell_by(cq, 0, "manager_name")
+        mgregn = orm_cell_by(cq, 0, "manager_egn")
+        acc = orm_cell_by(cq, 0, "accountant_name")
+    }
+    let mut o = jobj_new()
+    o = jobj_str(o, "company_name", pay_doc_pick(pay_cfg_str(pc.db, pc.company_id, "payroll_name")?, cname))
+    o = jobj_str(o, "eik", pay_doc_pick(pay_cfg_str(pc.db, pc.company_id, "eik")?, ceik))
+    o = jobj_str(o, "address", pay_doc_pick(pay_cfg_str(pc.db, pc.company_id, "address")?, caddr))
+    o = jobj_str(o, "city", pay_doc_pick(pay_cfg_str(pc.db, pc.company_id, "city")?, ccity))
+    o = jobj_str(o, "manager_name", mgr)
+    o = jobj_str(o, "manager_egn", mgregn)
+    o = jobj_str(o, "accountant_name", acc)
+    return act_ok(pc.db, o)
+}

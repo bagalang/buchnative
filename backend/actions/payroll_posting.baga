@@ -1,0 +1,570 @@
+// actions/payroll_posting.baga — осчетоводяване на месечна ведомост (РПВ) в
+// дневника: настройки сметки, post/unpost, намаляване/възстановяване на запори.
+// Порт на Botyaga.Payroll.Posting.
+
+import "../models/payroll_pay.baga"
+import "../models/account.baga"
+import "../models/journal.baga"
+import "payroll_util.baga"
+import "payroll_rates.baga"
+import "payroll_dates.baga"
+import "periods.baga"
+import "txn.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/action.baga"
+import "fmrbaga/jsonx.baga"
+import "ormbaga/orm.baga"
+import "std/json/json.baga"
+import "std/str/str.baga"
+import "bagadecimal/src/decimal.baga"
+import "chronobaga/src/chrono.baga"
+
+fn pay_posting_names() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "acc_salary_expense")
+    vec_push(v, "acc_insurance_expense")
+    vec_push(v, "acc_personnel")
+    vec_push(v, "acc_tax")
+    vec_push(v, "acc_doo")
+    vec_push(v, "acc_dzpo")
+    vec_push(v, "acc_health")
+    vec_push(v, "acc_tzpb")
+    vec_push(v, "acc_other_deductions")
+    return v
+}
+
+fn pay_posting_defs() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "604")
+    vec_push(v, "605")
+    vec_push(v, "421")
+    vec_push(v, "454")
+    vec_push(v, "461")
+    vec_push(v, "461")
+    vec_push(v, "463")
+    vec_push(v, "469")
+    vec_push(v, "429")
+    return v
+}
+
+fn pay_posting_settings_json(db: OrmDb, company_id: i64) -> JObj !IO !Net {
+    let q = pay_posting_by_company(db, company_id)?
+    if orm_ok_q(q) == 1 && orm_nrows(q) > 0 {
+        return pay_posting_json(q, 0)
+    }
+    let names = pay_posting_names()
+    let defs = pay_posting_defs()
+    let mut o = jobj_new()
+    o = jobj_i64(o, "id", 0)
+    o = jobj_i64(o, "company_id", company_id)
+    let mut i: i64 = 0
+    while i < vec_len(names) {
+        o = jobj_str(o, vec_get(names, i), vec_get(defs, i))
+        i = i + 1
+    }
+    return o
+}
+
+fn act_pay_posting_settings_get(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    return act_ok(pc.db, pay_posting_settings_json(pc.db, pc.company_id)?)
+}
+
+fn act_pay_posting_settings_save(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let rq = pay_req(ctx, pc.db)
+    if rq.ok == 0 {
+        return rq.out
+    }
+    let names = pay_posting_names()
+    let defs = pay_posting_defs()
+    let q = pay_posting_by_company(pc.db, pc.company_id)?
+    if orm_ok_q(q) == 0 {
+        return act_err(orm_db_q(q), 500, orm_err_q(q))
+    }
+    let has_row = orm_nrows(q) > 0
+    let cols: Vec<str> = vec_new()
+    let vals: Vec<str> = vec_new()
+    if !has_row {
+        vec_push(cols, "company_id")
+        vec_push(vals, int_to_str(pc.company_id))
+    }
+    let mut i: i64 = 0
+    while i < vec_len(names) {
+        let nm = vec_get(names, i)
+        let mut base = vec_get(defs, i)
+        if has_row {
+            base = orm_cell_by(q, 0, nm)
+        }
+        let v = str_trim(pay_s(rq.doc, rq.root, nm, base))
+        vec_push(cols, nm)
+        vec_push(vals, v)
+        i = i + 1
+    }
+    let mut d = pc.db
+    if has_row {
+        let id = orm_cell_by_i64(q, 0, "id")
+        let up = pay_update(pc.db, pay_posting_table(), id, cols, vals)?
+        if orm_ok(up) == 0 {
+            return act_err(orm_db_exec(up), 500, orm_err_exec(up))
+        }
+        d = orm_db_exec(up)
+    } else {
+        vec_push(cols, "created_at")
+        vec_push(vals, kv_now_iso()?)
+        let ins = pay_insert(pc.db, pay_posting_table(), cols, vals)?
+        if orm_ok_q(ins) == 0 {
+            return act_err(orm_db_q(ins), 500, orm_err_q(ins))
+        }
+        d = orm_db_q(ins)
+    }
+    return act_ok(d, pay_posting_settings_json(d, pc.company_id)?)
+}
+
+struct PayAcc {
+    id: i64,
+    db: OrmDb
+}
+
+fn pay_ensure_account(db: OrmDb, number: str) -> PayAcc !IO !Net !Time {
+    let q = account_by_number(db, number)?
+    if orm_ok_q(q) == 1 && orm_nrows(q) > 0 {
+        return PayAcc { id: orm_cell_by_i64(q, 0, "id"), db: orm_db_q(q) }
+    }
+    let ins = account_create(orm_db_q(q), number, number, number, "none", 0, 0, 1)?
+    if orm_ok_q(ins) == 0 || orm_nrows(ins) < 1 {
+        return PayAcc { id: 0, db: orm_db_q(ins) }
+    }
+    return PayAcc { id: orm_cell_by_i64(ins, 0, "id"), db: orm_db_q(ins) }
+}
+
+fn pay_pct_amt(base: Decimal, pct: Decimal) -> Decimal {
+    let mut p = pct
+    if dec_is_negative(p) == 1 {
+        p = dec_zero()
+    }
+    return pay_ddiv(pay_dmul(base, p), pay_hundred())
+}
+
+struct PayFunds {
+    gross: Decimal,
+    tax: Decimal,
+    other: Decimal,
+    e_doo: Decimal,
+    e_dzpo: Decimal,
+    e_zov: Decimal,
+    e_tzpb: Decimal,
+    w_doo: Decimal,
+    w_dzpo: Decimal,
+    w_zov: Decimal
+}
+
+fn pay_posting_funds(resq: OrmQuery) -> PayFunds {
+    let mut gross = dec_zero()
+    let mut tax = dec_zero()
+    let mut other = dec_zero()
+    let mut e_doo = dec_zero()
+    let mut e_dzpo = dec_zero()
+    let mut e_zov = dec_zero()
+    let mut e_tzpb = dec_zero()
+    let mut w_doo = dec_zero()
+    let mut w_dzpo = dec_zero()
+    let mut w_zov = dec_zero()
+    let mut i: i64 = 0
+    while i < orm_nrows(resq) {
+        let b = pay_dec(orm_cell_by(resq, i, "insurance_base"))
+        gross = pay_dadd(gross, pay_dec(orm_cell_by(resq, i, "gross_pay")))
+        tax = pay_dadd(tax, pay_dec(orm_cell_by(resq, i, "income_tax")))
+        other = pay_dadd(other, pay_dec(orm_cell_by(resq, i, "other_deductions")))
+        let erd = pay_dec(orm_cell_by(resq, i, "rate_employer_doo_pct"))
+        let erdz = pay_dec(orm_cell_by(resq, i, "rate_employer_dzpo_pct"))
+        let erz = pay_dec(orm_cell_by(resq, i, "rate_employer_zov_pct"))
+        let etz = pay_dec(orm_cell_by(resq, i, "rate_employer_tzpb_pct"))
+        let eed = pay_dec(orm_cell_by(resq, i, "rate_employee_doo_pct"))
+        let eedz = pay_dec(orm_cell_by(resq, i, "rate_employee_dzpo_pct"))
+        let eez = pay_dec(orm_cell_by(resq, i, "rate_employee_zov_pct"))
+        e_doo = pay_dadd(e_doo, pay_pct_amt(b, pay_dsub(erd, erdz)))
+        e_dzpo = pay_dadd(e_dzpo, pay_pct_amt(b, erdz))
+        e_zov = pay_dadd(e_zov, pay_pct_amt(b, erz))
+        e_tzpb = pay_dadd(e_tzpb, pay_pct_amt(b, etz))
+        w_doo = pay_dadd(w_doo, pay_pct_amt(b, pay_dsub(eed, eedz)))
+        w_dzpo = pay_dadd(w_dzpo, pay_pct_amt(b, eedz))
+        w_zov = pay_dadd(w_zov, pay_pct_amt(b, eez))
+        i = i + 1
+    }
+    return PayFunds {
+        gross: pay_r2(gross),
+        tax: pay_r2(tax),
+        other: pay_r2(other),
+        e_doo: pay_r2(e_doo),
+        e_dzpo: pay_r2(e_dzpo),
+        e_zov: pay_r2(e_zov),
+        e_tzpb: pay_r2(e_tzpb),
+        w_doo: pay_r2(w_doo),
+        w_dzpo: pay_r2(w_dzpo),
+        w_zov: pay_r2(w_zov)
+    }
+}
+
+fn pay_side_add(accs: Vec<i64>, dirs: Vec<str>, amts: Vec<Decimal>, acc: i64, dir: str, amt: Decimal) {
+    if dec_gt(amt, dec_zero()) == 1 {
+        vec_push(accs, acc)
+        vec_push(dirs, dir)
+        vec_push(amts, pay_r2(amt))
+    }
+}
+
+// Намалява дълга по запорите (sign=-1 при осчетоводяване) и пази debt_before.
+fn pay_post_garn_update(db: OrmDb, company_id: i64, resq: OrmQuery) -> OrmDb !IO !Net {
+    let mut d = db
+    let mut i: i64 = 0
+    while i < orm_nrows(resq) {
+        let detail = orm_cell_by(resq, i, "garnishment_detail")
+        if detail != "" && detail != "[]" {
+            let doc = json_parse(detail)
+            let root = json_root(doc)
+            if json_tag(doc, root) == 5 {
+                let mut arr = jarr_new()
+                let mut changed: i64 = 0
+                let n = json_count(doc, root)
+                let mut j: i64 = 0
+                while j < n {
+                    let el = json_at(doc, root, j)
+                    let mut gid: i64 = 0
+                    let mut taken_s = "0"
+                    let mut debt_before = ""
+                    if json_tag(doc, el) == 6 {
+                        let gn = json_get(doc, el, "id")
+                        if gn >= 0 {
+                            gid = parse_int(json_serialize(doc, gn))
+                        }
+                        let gt = json_get(doc, el, "taken")
+                        if gt >= 0 {
+                            taken_s = json_stringish(doc, gt)
+                        }
+                        let gd = json_get(doc, el, "debt_before")
+                        if gd >= 0 {
+                            debt_before = json_stringish(doc, gd)
+                        }
+                    }
+                    let mut entry = jobj_new()
+                    entry = jobj_i64(entry, "id", gid)
+                    entry = jobj_str(entry, "taken", taken_s)
+                    if debt_before != "" {
+                        entry = jobj_str(entry, "debt_before", debt_before)
+                    }
+                    if gid > 0 && debt_before == "" {
+                        let gq = pay_find_star(d, pay_garn_table(), gid)?
+                        if orm_ok_q(gq) == 1 && orm_nrows(gq) > 0 && orm_cell_by_i64(gq, 0, "company_id") == company_id {
+                            let debt = pay_dec(orm_cell_by(gq, 0, "total_debt"))
+                            if dec_gt(debt, dec_zero()) == 1 {
+                                let mut nd = pay_dsub(debt, pay_dec(taken_s))
+                                if dec_is_negative(nd) == 1 {
+                                    nd = dec_zero()
+                                }
+                                nd = pay_r2(nd)
+                                let mut active = 1
+                                if dec_gt(nd, dec_zero()) == 0 {
+                                    active = 0
+                                }
+                                let ucols: Vec<str> = vec_new()
+                                let uvals: Vec<str> = vec_new()
+                                vec_push(ucols, "total_debt")
+                                vec_push(uvals, pay_money(nd))
+                                vec_push(ucols, "is_active")
+                                vec_push(uvals, int_to_str(active))
+                                let up = pay_update(d, pay_garn_table(), gid, ucols, uvals)?
+                                if orm_ok(up) == 1 {
+                                    d = orm_db_exec(up)
+                                    entry = jobj_str(entry, "debt_before", pay_money(debt))
+                                    changed = 1
+                                }
+                            }
+                        }
+                    }
+                    arr = jarr_obj(arr, entry)
+                    j = j + 1
+                }
+                if changed == 1 {
+                    let rid = orm_cell_by_i64(resq, i, "id")
+                    let ucols: Vec<str> = vec_new()
+                    let uvals: Vec<str> = vec_new()
+                    vec_push(ucols, "garnishment_detail")
+                    vec_push(uvals, jarr_encode(arr))
+                    let up = pay_update(d, pay_results_table(), rid, ucols, uvals)?
+                    if orm_ok(up) == 1 {
+                        d = orm_db_exec(up)
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+    return d
+}
+
+fn json_stringish(d: JsonDoc, n: i64) -> str {
+    if json_tag(d, n) == 4 {
+        return json_str(d, n)
+    }
+    return json_serialize(d, n)
+}
+
+// Възстановява запорите при отмяна на осчетоводяването.
+fn pay_unpost_garn_restore(db: OrmDb, company_id: i64, resq: OrmQuery) -> OrmDb !IO !Net {
+    let mut d = db
+    let mut i: i64 = 0
+    while i < orm_nrows(resq) {
+        let detail = orm_cell_by(resq, i, "garnishment_detail")
+        if detail != "" && detail != "[]" {
+            let doc = json_parse(detail)
+            let root = json_root(doc)
+            if json_tag(doc, root) == 5 {
+                let n = json_count(doc, root)
+                let mut j: i64 = 0
+                while j < n {
+                    let el = json_at(doc, root, j)
+                    if json_tag(doc, el) == 6 {
+                        let gd = json_get(doc, el, "debt_before")
+                        let gn = json_get(doc, el, "id")
+                        if gd >= 0 && gn >= 0 {
+                            let before = json_stringish(doc, gd)
+                            let gid = parse_int(json_stringish(doc, gn))
+                            if before != "" && gid > 0 {
+                                let gq = pay_find_star(d, pay_garn_table(), gid)?
+                                if orm_ok_q(gq) == 1 && orm_nrows(gq) > 0 && orm_cell_by_i64(gq, 0, "company_id") == company_id {
+                                    let ucols: Vec<str> = vec_new()
+                                    let uvals: Vec<str> = vec_new()
+                                    vec_push(ucols, "total_debt")
+                                    vec_push(uvals, before)
+                                    vec_push(ucols, "is_active")
+                                    vec_push(uvals, "1")
+                                    let up = pay_update(d, pay_garn_table(), gid, ucols, uvals)?
+                                    if orm_ok(up) == 1 {
+                                        d = orm_db_exec(up)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    j = j + 1
+                }
+            }
+        }
+        i = i + 1
+    }
+    return d
+}
+
+fn act_pay_run_post(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:post")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let id = fmr_param_i64(ctx, "id")
+    if id <= 0 {
+        return act_err(pc.db, 400, "invalid id")
+    }
+    let runq = pay_find_owned(pc.db, pay_runs_table(), id, pc.company_id)?
+    if orm_ok_q(runq) == 0 || orm_nrows(runq) < 1 {
+        return act_404(pc.db, "изчислението не е намерено")
+    }
+    if orm_cell_by_i64(runq, 0, "journal_entry_id") > 0 {
+        return act_err(pc.db, 422, "месецът вече е осчетоводен")
+    }
+    let st = orm_cell_by(runq, 0, "status")
+    if st != "approved" && st != "paid" {
+        return act_err(pc.db, 422, "само одобрен месец може да се осчетоводи")
+    }
+    let year = orm_cell_by_i64(runq, 0, "year")
+    let month = orm_cell_by_i64(runq, 0, "month")
+    let resq = pay_res_by_run(pc.db, id)?
+    if orm_ok_q(resq) == 0 {
+        return act_err(orm_db_q(resq), 500, orm_err_q(resq))
+    }
+    if orm_nrows(resq) < 1 {
+        return act_err(pc.db, 422, "изчислението няма резултати")
+    }
+    let month_end = pay_month_end(year, month)
+    let pchk = period_assert_open(pc.db, pc.company_id, month_end)?
+    if pchk.ok == 0 {
+        return act_err(pchk.db, 422, pchk.err)
+    }
+    let mut d = pchk.db
+    let f = pay_posting_funds(resq)
+    // сметки от настройките
+    let pq = pay_posting_by_company(d, pc.company_id)?
+    let defs = pay_posting_defs()
+    let pnames = pay_posting_names()
+    let mut acc_salary = ""
+    let mut acc_ins = ""
+    let mut acc_pers = ""
+    let mut acc_tax = ""
+    let mut acc_doo = ""
+    let mut acc_dzpo = ""
+    let mut acc_health = ""
+    let mut acc_tzpb = ""
+    let mut acc_other = ""
+    let mut i: i64 = 0
+    while i < vec_len(pnames) {
+        let nm = vec_get(pnames, i)
+        let mut v = vec_get(defs, i)
+        if orm_ok_q(pq) == 1 && orm_nrows(pq) > 0 {
+            let ev = orm_cell_by(pq, 0, nm)
+            if ev != "" {
+                v = ev
+            }
+        }
+        if nm == "acc_salary_expense" { acc_salary = v }
+        if nm == "acc_insurance_expense" { acc_ins = v }
+        if nm == "acc_personnel" { acc_pers = v }
+        if nm == "acc_tax" { acc_tax = v }
+        if nm == "acc_doo" { acc_doo = v }
+        if nm == "acc_dzpo" { acc_dzpo = v }
+        if nm == "acc_health" { acc_health = v }
+        if nm == "acc_tzpb" { acc_tzpb = v }
+        if nm == "acc_other_deductions" { acc_other = v }
+        i = i + 1
+    }
+    let a1 = pay_ensure_account(d, acc_salary)?
+    d = a1.db
+    let a2 = pay_ensure_account(d, acc_ins)?
+    d = a2.db
+    let a3 = pay_ensure_account(d, acc_pers)?
+    d = a3.db
+    let a4 = pay_ensure_account(d, acc_tax)?
+    d = a4.db
+    let a5 = pay_ensure_account(d, acc_doo)?
+    d = a5.db
+    let a6 = pay_ensure_account(d, acc_dzpo)?
+    d = a6.db
+    let a7 = pay_ensure_account(d, acc_health)?
+    d = a7.db
+    let a8 = pay_ensure_account(d, acc_tzpb)?
+    d = a8.db
+    let a9 = pay_ensure_account(d, acc_other)?
+    d = a9.db
+    let w_total = pay_dadd(pay_dadd(f.w_doo, f.w_dzpo), f.w_zov)
+    let deductions = pay_dadd(pay_dadd(w_total, f.tax), f.other)
+    let accs: Vec<i64> = vec_new()
+    let dirs: Vec<str> = vec_new()
+    let amts: Vec<Decimal> = vec_new()
+    pay_side_add(accs, dirs, amts, a1.id, "debit", f.gross)
+    pay_side_add(accs, dirs, amts, a3.id, "credit", f.gross)
+    pay_side_add(accs, dirs, amts, a2.id, "debit", f.e_doo)
+    pay_side_add(accs, dirs, amts, a2.id, "debit", f.e_dzpo)
+    pay_side_add(accs, dirs, amts, a2.id, "debit", f.e_zov)
+    pay_side_add(accs, dirs, amts, a2.id, "debit", f.e_tzpb)
+    pay_side_add(accs, dirs, amts, a5.id, "credit", pay_dadd(f.e_doo, f.w_doo))
+    pay_side_add(accs, dirs, amts, a6.id, "credit", pay_dadd(f.e_dzpo, f.w_dzpo))
+    pay_side_add(accs, dirs, amts, a7.id, "credit", pay_dadd(f.e_zov, f.w_zov))
+    pay_side_add(accs, dirs, amts, a8.id, "credit", f.e_tzpb)
+    pay_side_add(accs, dirs, amts, a3.id, "debit", deductions)
+    pay_side_add(accs, dirs, amts, a4.id, "credit", f.tax)
+    pay_side_add(accs, dirs, amts, a9.id, "credit", f.other)
+    // баланс
+    let mut t_debit = dec_zero()
+    let mut t_credit = dec_zero()
+    i = 0
+    while i < vec_len(amts) {
+        if vec_get(dirs, i) == "debit" {
+            t_debit = pay_dadd(t_debit, vec_get(amts, i))
+        } else {
+            t_credit = pay_dadd(t_credit, vec_get(amts, i))
+        }
+        i = i + 1
+    }
+    if dec_cmp(t_debit, t_credit) != 0 || dec_le(t_debit, dec_zero()) == 1 {
+        return act_err(d, 422, "осчетоводяването не е балансирано (дебит ≠ кредит)")
+    }
+    let m2 = dt_pad2(month)
+    let doc_number = concat("РПВ-", concat(m2, concat("-", int_to_str(year))))
+    let desc = concat("Начислени заплати за ", concat(m2, concat("/", int_to_str(year))))
+    let vat_period = concat(int_to_str(year), concat("-", m2))
+    // запис в дневника в транзакция
+    let bgn = bb_begin(d)?
+    if orm_ok(bgn) == 0 {
+        return act_err(orm_db_exec(bgn), 500, orm_err_exec(bgn))
+    }
+    d = orm_db_exec(bgn)
+    let eq = journal_entry_insert(d, month_end, "payroll", id, desc, "no_vat", 0, "", "", doc_number, month_end, vat_period, pay_money(t_credit), "0", pc.company_id)?
+    if orm_ok_q(eq) == 0 || orm_nrows(eq) < 1 {
+        return act_err_rb(orm_db_q(eq), 500, "journal entry insert failed")
+    }
+    let entry_id = orm_cell_by_i64(eq, 0, "id")
+    d = orm_db_q(eq)
+    i = 0
+    while i < vec_len(amts) {
+        let li = journal_line_insert(d, entry_id, vec_get(accs, i), vec_get(dirs, i), pay_money(vec_get(amts, i)), "0", 0, 0, 0)?
+        if orm_ok(li) == 0 {
+            return act_err_rb(orm_db_exec(li), 500, orm_err_exec(li))
+        }
+        d = orm_db_exec(li)
+        i = i + 1
+    }
+    d = pay_post_garn_update(d, pc.company_id, resq)?
+    let ucols: Vec<str> = vec_new()
+    let uvals: Vec<str> = vec_new()
+    vec_push(ucols, "journal_entry_id")
+    vec_push(uvals, int_to_str(entry_id))
+    let up = pay_update(d, pay_runs_table(), id, ucols, uvals)?
+    if orm_ok(up) == 0 {
+        return act_err_rb(orm_db_exec(up), 500, orm_err_exec(up))
+    }
+    d = orm_db_exec(up)
+    let cmt = bb_commit(d)?
+    if orm_ok(cmt) == 0 {
+        return act_err(orm_db_exec(cmt), 500, orm_err_exec(cmt))
+    }
+    let mut o = jobj_new()
+    o = jobj_i64(o, "journal_entry_id", entry_id)
+    o = jobj_str(o, "doc_number", doc_number)
+    return act_ok(orm_db_exec(cmt), o)
+}
+
+fn act_pay_run_unpost(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:post")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let id = fmr_param_i64(ctx, "id")
+    if id <= 0 {
+        return act_err(pc.db, 400, "invalid id")
+    }
+    let runq = pay_find_owned(pc.db, pay_runs_table(), id, pc.company_id)?
+    if orm_ok_q(runq) == 0 || orm_nrows(runq) < 1 {
+        return act_404(pc.db, "изчислението не е намерено")
+    }
+    let entry_id = orm_cell_by_i64(runq, 0, "journal_entry_id")
+    if entry_id <= 0 {
+        return act_err(pc.db, 422, "месецът не е осчетоводен")
+    }
+    let resq = pay_res_by_run(pc.db, id)?
+    if orm_ok_q(resq) == 0 {
+        return act_err(orm_db_q(resq), 500, orm_err_q(resq))
+    }
+    let del = journal_delete_entry(pc.db, entry_id)?
+    let mut d = orm_db_exec(del)
+    if orm_ok(del) == 0 {
+        return act_err(d, 500, orm_err_exec(del))
+    }
+    d = pay_unpost_garn_restore(d, pc.company_id, resq)?
+    let ucols: Vec<str> = vec_new()
+    let uvals: Vec<str> = vec_new()
+    vec_push(ucols, "journal_entry_id")
+    vec_push(uvals, "0")
+    let up = pay_update(d, pay_runs_table(), id, ucols, uvals)?
+    if orm_ok(up) == 0 {
+        return act_err(orm_db_exec(up), 500, orm_err_exec(up))
+    }
+    let mut o = jobj_new()
+    o = jobj_i64(o, "journal_entry_id", 0)
+    return act_ok(orm_db_exec(up), o)
+}

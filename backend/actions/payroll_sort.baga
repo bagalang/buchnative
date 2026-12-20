@@ -1,0 +1,136 @@
+// actions/payroll_sort.baga — сортиране на star резултати в паметта и
+// странични обвивки (items/count/total/limit/offset/has_more).
+
+import "../models/payroll_core.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/action.baga"
+import "fmrbaga/jsonx.baga"
+import "ormbaga/orm.baga"
+import "std/str/str.baga"
+
+// ── сортиране на star резултат (в паметта) ────────────────────────────────
+
+fn pay_sorted_idx(q: OrmQuery, col: str, desc: i64, numeric: i64) -> Vec<i64> {
+    let idx: Vec<i64> = vec_new()
+    let n = orm_nrows(q)
+    let mut i: i64 = 0
+    while i < n {
+        vec_push(idx, i)
+        i = i + 1
+    }
+    // insertion sort — списъците в ТРЗ са по няколко десетки реда
+    let mut a: i64 = 1
+    while a < n {
+        let cur = vec_get(idx, a)
+        let mut b = a
+        while b > 0 && pay_cmp_rows(q, vec_get(idx, b - 1), cur, col, numeric) > 0 {
+            vec_set(idx, b, vec_get(idx, b - 1))
+            b = b - 1
+        }
+        vec_set(idx, b, cur)
+        a = a + 1
+    }
+    if desc == 1 {
+        let rev: Vec<i64> = vec_new()
+        let mut k = n - 1
+        while k >= 0 {
+            vec_push(rev, vec_get(idx, k))
+            k = k - 1
+        }
+        return rev
+    }
+    return idx
+}
+
+fn pay_cmp_rows(q: OrmQuery, r1: i64, r2: i64, col: str, numeric: i64) -> i64 {
+    if numeric == 1 {
+        let a = parse_int(orm_cell_by(q, r1, col))
+        let b = parse_int(orm_cell_by(q, r2, col))
+        if a < b {
+            return 0 - 1
+        }
+        if a > b {
+            return 1
+        }
+        // еднакво — по id
+        let ia = orm_cell_by_i64(q, r1, "id")
+        let ib = orm_cell_by_i64(q, r2, "id")
+        if ia < ib {
+            return 0 - 1
+        }
+        if ia > ib {
+            return 1
+        }
+        return 0
+    }
+    let x = orm_cell_by(q, r1, col)
+    let y = orm_cell_by(q, r2, col)
+    let c = kv_strcmp(x, y)
+    if c != 0 {
+        return c
+    }
+    let ia = orm_cell_by_i64(q, r1, "id")
+    let ib = orm_cell_by_i64(q, r2, "id")
+    if ia < ib {
+        return 0 - 1
+    }
+    if ia > ib {
+        return 1
+    }
+    return 0
+}
+
+// Списъчен резултат със сортиране (items/count).
+fn pay_list_sorted(q: OrmQuery, ints: Vec<str>, raws: Vec<str>, col: str, desc: i64, numeric: i64) -> JObj {
+    let mut arr = pay_arr_sorted(q, ints, raws, col, desc, numeric)
+    let mut o = jobj_new()
+    o = jobj_raw(o, "items", jarr_encode(arr))
+    o = jobj_i64(o, "count", orm_nrows(q))
+    return o
+}
+
+fn pay_arr_sorted(q: OrmQuery, ints: Vec<str>, raws: Vec<str>, col: str, desc: i64, numeric: i64) -> JArr {
+    let idx = pay_sorted_idx(q, col, desc, numeric)
+    let mut arr = jarr_new()
+    let mut i: i64 = 0
+    while i < vec_len(idx) {
+        arr = jarr_obj(arr, pay_row_base(q, vec_get(idx, i), ints, raws))
+        i = i + 1
+    }
+    return arr
+}
+
+// Страница като Render.page: items/count/total/limit/offset/has_more.
+fn pay_page_rows(ctx: FmrCtx, q: OrmQuery, ints: Vec<str>, raws: Vec<str>, col: str, desc: i64, numeric: i64) -> JObj {
+    let idx = pay_sorted_idx(q, col, desc, numeric)
+    let n = vec_len(idx)
+    let pg = act_page(ctx, 50, 500)
+    let mut off = pg.offset
+    if off < 0 {
+        off = 0
+    }
+    if off > n {
+        off = n
+    }
+    let mut arr = jarr_new()
+    let mut i = off
+    let mut cnt: i64 = 0
+    while i < n && cnt < pg.limit {
+        arr = jarr_obj(arr, pay_row_base(q, vec_get(idx, i), ints, raws))
+        cnt = cnt + 1
+        i = i + 1
+    }
+    let mut o = jobj_new()
+    o = jobj_raw(o, "items", jarr_encode(arr))
+    o = jobj_i64(o, "count", cnt)
+    o = jobj_i64(o, "total", n)
+    o = jobj_i64(o, "limit", pg.limit)
+    o = jobj_i64(o, "offset", off)
+    let mut more: i64 = 0
+    if off + cnt < n {
+        more = 1
+    }
+    o = jobj_bool(o, "has_more", more)
+    return o
+}

@@ -1,0 +1,265 @@
+// actions/payroll_pril10.baga — НОИ Приложение №10/11 (обезщетения извън
+// болнични: майчинство, отглеждане на дете, друго) чрез вграден шаблон, плюс
+// списък на обезщетенията за UI панела. Windows-1251.
+// Порт на Botyaga.Payroll.Declarations.Pril10.
+
+import "../models/payroll_pay.baga"
+import "../models/payroll_core.baga"
+import "../models/company.baga"
+import "../models/payroll_tpl_pril10.baga"
+import "../models/payroll_tpl_pril11.baga"
+import "payroll_util.baga"
+import "payroll_rates.baga"
+import "payroll_fmt.baga"
+import "payroll_decls.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/action.baga"
+import "fmrbaga/jsonx.baga"
+import "ormbaga/orm.baga"
+import "std/str/str.baga"
+import "bagadecimal/src/decimal.baga"
+import "chronobaga/src/chrono.baga"
+
+fn pay_p10_benefit_type(t: str) -> i64 {
+    if t == "maternity" || t == "childcare" || t == "other" {
+        return 1
+    }
+    return 0
+}
+
+fn pay_p10_comp_field(cq: OrmQuery, has: i64, key: str) -> str {
+    if has == 1 {
+        return orm_cell_by(cq, 0, key)
+    }
+    return ""
+}
+
+fn pay_p10_fallback_date(primary: str, secondary: str, today: str) -> str {
+    if str_trim(primary) != "" {
+        return primary
+    }
+    if str_trim(secondary) != "" {
+        return secondary
+    }
+    return today
+}
+
+fn pay_p10_type_insured(aq: OrmQuery, eq: OrmQuery, pril11: i64) -> str {
+    if pril11 == 1 {
+        return pay_in_set(orm_cell_by(aq, 0, "benefit_type_insured"), "0 12 13 96", "12")
+    }
+    let code = pay_cat_code(orm_cell_by(eq, 0, "insurance_category"))
+    return pay_in_set(code, "0 01 02 03 04 05 06 07 08 09 10 11 16 17 21 24", "01")
+}
+
+// GET /v1/payroll/pril10/{id}?pril11=true
+fn act_pay_pril10(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let id = fmr_param_i64(ctx, "id")
+    if id <= 0 {
+        return act_err(pc.db, 400, "invalid id")
+    }
+    let aq = pay_find_owned(pc.db, pay_abs_table(), id, pc.company_id)?
+    if orm_ok_q(aq) == 0 || orm_nrows(aq) < 1 {
+        return act_404(pc.db, "отсъствието не е намерено")
+    }
+    if pay_p10_benefit_type(orm_cell_by(aq, 0, "absence_type")) == 0 {
+        return act_err(pc.db, 422, "Документът не е заявление за обезщетение извън болничен лист.")
+    }
+    let emp_id = orm_cell_by_i64(aq, 0, "employee_id")
+    let eq = pay_find_owned(pc.db, pay_employees_table(), emp_id, pc.company_id)?
+    if orm_ok_q(eq) == 0 || orm_nrows(eq) < 1 {
+        return act_404(pc.db, "служителят не е намерен")
+    }
+    let eikr = pay_company_eik(pc.db, pc.company_id)?
+    if eikr.ok == 0 {
+        return act_err(pc.db, 422, "Необходим е валиден ЕИК (9–13 цифри).")
+    }
+    let eik = eikr.val
+    let pid = pay_person_id_exact(orm_cell_by(eq, 0, "egn"), orm_cell_by(eq, 0, "lnch"))
+    if pid.ok == 0 {
+        return act_err(pc.db, 422, "Необходимо е ЕГН или ЛНЧ с 10 цифри на служителя.")
+    }
+    if str_trim(orm_cell_by(eq, 0, "first_name")) == "" || str_trim(orm_cell_by(eq, 0, "last_name")) == "" {
+        return act_err(pc.db, 422, "Необходими са име и фамилия на служителя.")
+    }
+    if str_trim(orm_cell_by(aq, 0, "benefit_child_last")) == "" {
+        return act_err(pc.db, 422, "Необходимо е име (фамилия) на детето в полетата за обезщетение.")
+    }
+    let pril11_s = fmr_query(ctx, "pril11")
+    let mut pril11: i64 = 0
+    if pril11_s == "true" || pril11_s == "1" {
+        pril11 = 1
+    }
+    let cq = company_find(pc.db, pc.company_id)?
+    let mut has_c: i64 = 0
+    if orm_ok_q(cq) == 1 && orm_nrows(cq) > 0 {
+        has_c = 1
+    }
+    let cfg_name = pay_cfg_str(pc.db, pc.company_id, "payroll_name")?
+    let cfg_city = pay_cfg_str(pc.db, pc.company_id, "city")?
+    let cfg_addr = pay_cfg_str(pc.db, pc.company_id, "address")?
+    let cfg_nap = pay_cfg_str(pc.db, pc.company_id, "nap_office")?
+    let mut name = str_trim(cfg_name)
+    if name == "" {
+        name = pay_p10_comp_field(cq, has_c, "name")
+    }
+    let mut city = pay_first_nonempty(cfg_city, pay_p10_comp_field(cq, has_c, "city"))
+    if city == "" {
+        city = "София"
+    }
+    let region = pay_first_nonempty(pay_p10_comp_field(cq, has_c, "region"), city)
+    let postal = pay_first_nonempty(pay_p10_comp_field(cq, has_c, "post_code"), "1000")
+    let mut addr = pay_first_nonempty(cfg_addr, pay_p10_comp_field(cq, has_c, "address"))
+    if addr == "" {
+        addr = city
+    }
+    let ts = pay_ts_now_parts()?
+    let dev = pay_decl_dev_eik(pc.db, pc.company_id, eik)?
+    // представител
+    let mut rep_raw = ""
+    let rf = str_trim(orm_cell_by(aq, 0, "benefit_rep_first"))
+    let rm = str_trim(orm_cell_by(aq, 0, "benefit_rep_middle"))
+    let rl = str_trim(orm_cell_by(aq, 0, "benefit_rep_last"))
+    if rf != "" {
+        rep_raw = rf
+    }
+    if rm != "" {
+        if rep_raw != "" {
+            rep_raw = concat(rep_raw, " ")
+        }
+        rep_raw = concat(rep_raw, rm)
+    }
+    if rl != "" {
+        if rep_raw != "" {
+            rep_raw = concat(rep_raw, " ")
+        }
+        rep_raw = concat(rep_raw, rl)
+    }
+    let acc = pay_p10_comp_field(cq, has_c, "accountant_name")
+    let mgr = pay_p10_comp_field(cq, has_c, "manager_name")
+    if rep_raw == "" {
+        rep_raw = pay_first_nonempty(acc, mgr)
+    }
+    let rn = pay_split_name(rep_raw)
+    let mut rep_first = rn.first
+    let mut rep_last = rn.last
+    if rep_first == "" {
+        rep_first = "Работодател"
+    }
+    if rep_last == "" {
+        rep_last = "Фирма"
+    }
+    let mut rep_pos = str_trim(orm_cell_by(aq, 0, "benefit_rep_position"))
+    if rep_pos == "" {
+        if str_trim(acc) == "" && str_trim(mgr) != "" {
+            rep_pos = "Управител"
+        } else {
+            rep_pos = "Счетоводител"
+        }
+    }
+    let start = orm_cell_by(aq, 0, "start_date")
+    let today = ts.today_iso
+    let mut t = pay_tpl_pril10()
+    if pril11 == 1 {
+        t = pay_tpl_pril11()
+    }
+    t = pay_tpl_set(t, "NSSI_RO", pay_nssi_ro(cfg_nap))
+    t = pay_tpl_set(t, "NSSI_RO_NAME", pay_xml_text(pay_nssi_ro_name(cfg_nap), 15))
+    t = pay_tpl_set(t, "EIK", pay_xml_text(eik, 13))
+    t = pay_tpl_set(t, "COMPANY_NAME", pay_xml_text(name, 200))
+    t = pay_tpl_set(t, "REGION", pay_xml_text(region, 30))
+    t = pay_tpl_set(t, "CITY", pay_xml_text(city, 30))
+    t = pay_tpl_set(t, "POSTAL_CODE", pay_xml_text(postal, 4))
+    t = pay_tpl_set(t, "ADDRESS", pay_xml_text(addr, 100))
+    t = pay_tpl_set(t, "COMPANY_PHONE", pay_xml_text(pay_p10_comp_field(cq, has_c, "phone"), 50))
+    t = pay_tpl_set(t, "COMPANY_EMAIL", pay_xml_text(pay_p10_comp_field(cq, has_c, "email"), 50))
+    t = pay_tpl_set(t, "DOC_NUMBER", pay_int_range(orm_cell_by(aq, 0, "benefit_doc_number"), 1, 9999, 1))
+    t = pay_tpl_set(t, "CODE_OPERATION", pay_in_set(orm_cell_by(aq, 0, "benefit_code_operation"), "0 1 2", "0"))
+    t = pay_tpl_set(t, "APPLICATION_NUMBER", pay_int_range(orm_cell_by(aq, 0, "benefit_application_number"), 2, 11, 2))
+    t = pay_tpl_set(t, "BENEFIT_TYPE", pay_int_range(orm_cell_by(aq, 0, "benefit_type_code"), 1, 10, 1))
+    t = pay_tpl_set(t, "REQUEST_EGN_TYPE", pay_in_set(orm_cell_by(aq, 0, "benefit_request_egn_type"), "1 2 3 4 7 8 9 10 11 12 13 14", "1"))
+    t = pay_tpl_set(t, "FIRST_NAME", pay_xml_text(orm_cell_by(eq, 0, "first_name"), 21))
+    t = pay_tpl_set(t, "MIDDLE_NAME", pay_xml_text(orm_cell_by(eq, 0, "middle_name"), 21))
+    t = pay_tpl_set(t, "LAST_NAME", pay_xml_text(orm_cell_by(eq, 0, "last_name"), 42))
+    t = pay_tpl_set(t, "EGN", pid.number)
+    t = pay_tpl_set(t, "FLAG_EGN", pid.kind)
+    t = pay_tpl_set(t, "EMPLOYEE_ADDRESS", pay_xml_text(orm_cell_by(eq, 0, "address"), 100))
+    t = pay_tpl_set(t, "EMPLOYEE_PHONE", pay_xml_text(orm_cell_by(eq, 0, "phone"), 50))
+    t = pay_tpl_set(t, "EMPLOYEE_EMAIL", pay_xml_text(orm_cell_by(eq, 0, "email"), 50))
+    t = pay_tpl_set(t, "CHILD_FIRST", pay_xml_text(pay_first_nonempty(orm_cell_by(aq, 0, "benefit_child_first"), orm_cell_by(aq, 0, "benefit_child_last")), 21))
+    t = pay_tpl_set(t, "CHILD_MIDDLE", pay_xml_text(orm_cell_by(aq, 0, "benefit_child_middle"), 21))
+    t = pay_tpl_set(t, "CHILD_LAST", pay_xml_text(orm_cell_by(aq, 0, "benefit_child_last"), 42))
+    t = pay_tpl_set(t, "CHILD_EGN", pay_xml_text(orm_cell_by(aq, 0, "benefit_child_egn"), 10))
+    t = pay_tpl_set(t, "CHILD_FLAG_EGN", pay_in_set(orm_cell_by(aq, 0, "benefit_child_flag_egn"), "0 2 3 9", "0"))
+    t = pay_tpl_set(t, "LEAVE_PERMISSION", pay_in_set(orm_cell_by(aq, 0, "benefit_leave_permission"), "0 1 9", "1"))
+    t = pay_tpl_set(t, "LEAVE_REASON", pay_int_range(orm_cell_by(aq, 0, "benefit_leave_reason"), 0, 26, 0))
+    t = pay_tpl_set(t, "ORDER_NUMBER", pay_xml_text(pay_first_nonempty(orm_cell_by(aq, 0, "benefit_order_number"), "1"), 15))
+    t = pay_tpl_set(t, "RISK_INSURED", pay_in_set(orm_cell_by(aq, 0, "benefit_risk_insured"), "0 1 9", "1"))
+    t = pay_tpl_set(t, "EMPLOYMENT_TYPE", pay_in_set(orm_cell_by(aq, 0, "benefit_employment_type"), "0 1 9", "0"))
+    t = pay_tpl_set(t, "INSURANCE_RIGHTS", pay_in_set(orm_cell_by(aq, 0, "benefit_insurance_rights"), "0 1 9", "1"))
+    t = pay_tpl_set(t, "INSURANCE_RIGHTS_3A", pay_in_set(orm_cell_by(aq, 0, "benefit_insurance_rights_3a"), "0 1 9", "1"))
+    t = pay_tpl_set(t, "TYPE_INSURED", pay_p10_type_insured(aq, eq, pril11))
+    t = pay_tpl_set(t, "LEGAL_HOURS", pay_int_range(orm_cell_by(aq, 0, "benefit_legal_hours"), 1, 8, 8))
+    t = pay_tpl_set(t, "BANK_DECLARED", pay_in_set(orm_cell_by(aq, 0, "benefit_bank_declared"), "0 1 9", "1"))
+    t = pay_tpl_set(t, "BANK_FLAG", pay_in_set(orm_cell_by(aq, 0, "benefit_bank_flag"), "0 1 9", "1"))
+    let iban = pay_chars_clip(pay_first_nonempty(orm_cell_by(aq, 0, "benefit_iban"), orm_cell_by(eq, 0, "iban")), 22)
+    t = pay_tpl_set(t, "IBAN", pay_xml_text(iban, 22))
+    t = pay_tpl_set(t, "SELF_EMPL_ACTIVITY", pay_int_range(orm_cell_by(aq, 0, "benefit_self_empl_activity"), 1, 10, 1))
+    t = pay_tpl_set(t, "REP_FIRST", pay_xml_text(rep_first, 21))
+    t = pay_tpl_set(t, "REP_MIDDLE", pay_xml_text(rn.middle, 21))
+    t = pay_tpl_set(t, "REP_LAST", pay_xml_text(rep_last, 42))
+    t = pay_tpl_set(t, "REP_POSITION", pay_xml_text(rep_pos, 50))
+    t = pay_tpl_set(t, "DATE_SAVED", ts.today_dmy_dash)
+    t = pay_tpl_set(t, "TIME_SAVED", ts.time_hms)
+    t = pay_tpl_set(t, "SOURCE", pay_xml_text(dev, 13))
+    t = pay_tpl_date(t, "REQUEST", pay_p10_fallback_date(orm_cell_by(aq, 0, "benefit_request_date"), start, today))
+    t = pay_tpl_date(t, "ORDER", pay_p10_fallback_date(orm_cell_by(aq, 0, "benefit_order_date"), start, today))
+    t = pay_tpl_date(t, "START", start)
+    t = pay_tpl_date(t, "END", orm_cell_by(aq, 0, "end_date"))
+    t = pay_tpl_date(t, "CHILD_BIRTH", pay_p10_fallback_date(orm_cell_by(aq, 0, "benefit_child_birth_date"), start, today))
+    t = pay_tpl_date(t, "CERT", today)
+    t = pay_tpl_date(t, "EXPORT", today)
+    t = str_replace(t, "encoding=\"utf-8\"", "encoding=\"windows-1251\"")
+    let mut kind = "Pril10"
+    if pril11 == 1 {
+        kind = "Pril11"
+    }
+    let nm = pay_next_export_name(pc.db, pc.company_id, kind, id)?
+    let data = pay_encode_xml(t)
+    return pay_file_resp(nm.db, data, "application/xml; charset=windows-1251", nm.name)
+}
+
+// GET /v1/payroll/benefit-absences — списък на обезщетенията (майчинство/дете/друго).
+fn act_pay_benefit_absences(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let aq = pay_abs_by_company(pc.db, pc.company_id)?
+    if orm_ok_q(aq) == 0 {
+        return act_err(orm_db_q(aq), 500, orm_err_q(aq))
+    }
+    let idx = pay_sorted_idx(aq, "start_date", 1, 0)
+    let mut arr = jarr_new()
+    let mut i: i64 = 0
+    while i < vec_len(idx) {
+        let row = vec_get(idx, i)
+        if pay_p10_benefit_type(orm_cell_by(aq, row, "absence_type")) == 1 {
+            let mut o = jobj_new()
+            o = jobj_i64(o, "id", orm_cell_by_i64(aq, row, "id"))
+            o = jobj_i64(o, "employee_id", orm_cell_by_i64(aq, row, "employee_id"))
+            o = jobj_str(o, "absence_type", orm_cell_by(aq, row, "absence_type"))
+            o = jobj_str(o, "start_date", orm_cell_by(aq, row, "start_date"))
+            o = jobj_str(o, "end_date", orm_cell_by(aq, row, "end_date"))
+            o = jobj_str(o, "child_last", orm_cell_by(aq, row, "benefit_child_last"))
+            arr = jarr_obj(arr, o)
+        }
+        i = i + 1
+    }
+    return act_json(orm_db_q(aq), 200, jarr_encode(arr))
+}

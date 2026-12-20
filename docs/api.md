@@ -133,6 +133,49 @@ JSON на екрана (сумите с точка); файлът е XHTML та�
 се пълнят от формули в Настройки (салда `+304Д`, обороти `+702ОК`,
 кореспонденции `+304Д/401К`).
 
+## ТРЗ (заплати)
+
+База `/v1/payroll`, право `accounting:read` (четене) / `accounting:write` /
+`accounting:post` (РПВ). Сумите са низове, датите ISO.
+
+| Метод | Път | Описание |
+|-------|-----|----------|
+| GET/PUT | `/v1/payroll/settings` | фирмени ТРЗ настройки |
+| GET/POST/PATCH/DELETE | `/v1/payroll/positions`, `/positions/{id}` | длъжности |
+| GET/POST/PATCH/DELETE | `/v1/payroll/employees`, `/employees/{id}` | служители |
+| GET/POST/PATCH/DELETE | `/v1/payroll/employees/{id}/terms`, `/employee-terms/{id}` | договори/анекси |
+| GET/POST/DELETE | `/v1/payroll/holidays`, `/holidays/{id}` | фирмени празници |
+| GET/PUT | `/v1/payroll/calendar/{year}/{month}` | работен календар |
+| GET | `/v1/payroll/rate-categories` | категории труд |
+| GET/POST/PATCH/DELETE | `/v1/payroll/rate-periods`, `/rate-periods/{id}` | осиг. периоди |
+| POST | `/v1/payroll/rate-periods/seed` | seed на категориите |
+| GET/POST/PATCH/DELETE | `/v1/payroll/absences`, `/absences/{id}` | отсъствия |
+| GET/POST/PATCH/DELETE | `/v1/payroll/adjustments`, `/adjustments/{id}` | корекции |
+| GET/POST/PATCH/DELETE | `/v1/payroll/pay-items`, `/pay-items/{id}` | постоянни пера |
+| GET/POST/PATCH/DELETE | `/v1/payroll/garnishments`, `/garnishments/{id}` | запори |
+| GET/POST/PATCH/DELETE | `/v1/payroll/shifts`, `/shifts/{id}` | смени |
+| GET/PUT | `/v1/payroll/schedules` | месечен график |
+| POST | `/v1/payroll/schedules/copy` | копиране от предходен месец |
+| GET/POST/PATCH/DELETE | `/v1/payroll/piece-cards`, `/piece-cards/{id}` | сделни карти |
+| POST | `/v1/payroll/piece-cards/{id}/status` | draft↔approved |
+| GET/POST/PATCH/DELETE | `/v1/payroll/civil-contracts`, `/civil-contracts/{id}` | граждански договори |
+| POST | `/v1/payroll/civil-contracts/{id}/paid` | платен/неплатен |
+| GET | `/v1/payroll/doc-context` | контекст за документи |
+| GET/POST/PATCH/DELETE | `/v1/payroll/documents`, `/documents/{id}` | документи по шаблони |
+| GET/POST | `/v1/payroll/runs`, `/calculate` | ведомости / изчисление |
+| GET | `/v1/payroll/runs/{year}/{month}` | детайл на ведомост |
+| POST | `/v1/payroll/runs/{id}/status` `/post` `/unpost` | статус / РПВ |
+| DELETE | `/v1/payroll/runs/{id}` | изтриване на чернова |
+| GET | `/v1/payroll/runs/{year}/{month}/d1-preview` `/d1` `/d6` `/d6-tax` | НАП Д1/Д6 |
+| POST | `/v1/payroll/etz` `/etz123` | ЕТЗ Прил. №1 / №2 |
+| GET | `/v1/payroll/sick-overview` | преглед болнични |
+| GET | `/v1/payroll/pril9/{id}` | Приложение №9 |
+| GET | `/v1/payroll/benefit-absences` | обезщетения |
+| GET | `/v1/payroll/pril10/{id}` | Приложение №10/№11 |
+| GET/PUT | `/v1/payroll/posting-settings` | сметки на РПВ |
+| GET | `/v1/payroll/mass-payments/preview` `/export` | масови плащания |
+| GET | `/v1/payroll/timesheet` `/vacations` `/leave-schedule` `/self-insured` `/annual-reports` | справки |
+
 ## Банки
 
 | Метод | Път |

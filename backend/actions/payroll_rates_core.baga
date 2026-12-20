@@ -1,0 +1,484 @@
+// actions/payroll_rates_core.baga — чиста осигурителна логика: категории,
+// епохи (МРЗ/макс. осиг. доход), defaults, ensure_defaults и resolve.
+// Част от порта на Botyaga.Payroll.Rates (без endpoint-ите).
+import "../models/payroll_core.baga"
+import "payroll_util.baga"
+import "payroll_setup.baga"
+import "ormbaga/orm.baga"
+import "std/json/json.baga"
+import "std/str/str.baga"
+import "bagadecimal/src/decimal.baga"
+import "chronobaga/src/chrono.baga"
+struct PayRateBuild {
+    ok: i64,
+    err: str,
+    cols: Vec<str>,
+    vals: Vec<str>
+}
+fn pay_cat_keys() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "third")
+    vec_push(v, "manager")
+    vec_push(v, "self_insured")
+    vec_push(v, "first")
+    vec_push(v, "second")
+    vec_push(v, "teachers")
+    vec_push(v, "state")
+    vec_push(v, "judicial")
+    return v
+}
+fn pay_cat_codes() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "01")
+    vec_push(v, "10")
+    vec_push(v, "12")
+    vec_push(v, "02")
+    vec_push(v, "03")
+    vec_push(v, "08")
+    vec_push(v, "05")
+    vec_push(v, "24")
+    return v
+}
+fn pay_cat_labels() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "Трета категория труд (01)")
+    vec_push(v, "Управители — договор за управление (10)")
+    vec_push(v, "Самоосигуряващи се (12)")
+    vec_push(v, "Първа категория труд (02)")
+    vec_push(v, "Втора категория труд (03)")
+    vec_push(v, "Учители (08)")
+    vec_push(v, "Държавни служители (05)")
+    vec_push(v, "Съдебни служители и прокурори (24)")
+    return v
+}
+// Епохи: (valid_from, valid_to, МРЗ, макс. осиг. доход)
+fn pay_epoch_from(i: i64) -> str {
+    if i == 0 { return "2000-01-01" }
+    if i == 1 { return "2026-01-01" }
+    if i == 2 { return "2026-08-01" }
+    return "2027-01-01"
+}
+fn pay_epoch_to(i: i64) -> str {
+    if i == 0 { return "2025-12-31" }
+    if i == 1 { return "2026-07-31" }
+    if i == 2 { return "2026-12-31" }
+    return ""
+}
+fn pay_epoch_mw(i: i64) -> str {
+    if i == 0 { return "0" }
+    if i == 1 { return "620.20" }
+    if i == 2 { return "620.20" }
+    return "660.00"
+}
+fn pay_epoch_max(i: i64) -> str {
+    if i == 0 { return "0" }
+    if i == 1 { return "2111.64" }
+    if i == 2 { return "2300" }
+    return "2400"
+}
+fn pay_thresholds_mw(date: str) -> str {
+    let mut i: i64 = 0
+    while i < 4 {
+        let from = pay_epoch_from(i)
+        let to = pay_epoch_to(i)
+        if kv_strcmp(date, from) >= 0 && (to == "" || kv_strcmp(date, to) <= 0) {
+            return pay_epoch_mw(i)
+        }
+        i = i + 1
+    }
+    return "0"
+}
+fn pay_thresholds_max(date: str) -> str {
+    let mut i: i64 = 0
+    while i < 4 {
+        let from = pay_epoch_from(i)
+        let to = pay_epoch_to(i)
+        if kv_strcmp(date, from) >= 0 && (to == "" || kv_strcmp(date, to) <= 0) {
+            return pay_epoch_max(i)
+        }
+        i = i + 1
+    }
+    return "0"
+}
+fn pay_birth_group(birth_date: str) -> str {
+    let p = dt_parse_iso(birth_date)
+    if p.ok == 1 && p.value.year < 1960 {
+        return "before_1960"
+    }
+    return "after_1960"
+}
+fn pay_cfg_str(db: OrmDb, company_id: i64, key: str) -> str !IO !Net {
+    let q = pay_settings_by_company(db, company_id)?
+    if orm_ok_q(q) == 1 && orm_nrows(q) > 0 {
+        let v = orm_cell_by(q, 0, key)
+        if v != "" {
+            return v
+        }
+        // празно поле в записа → дефолтът от настройките (както schema default)
+        if key == "employer_tzpb_pct" {
+            return ""
+        }
+    }
+    let names = pay_settings_names()
+    let defs = pay_settings_defs()
+    let mut i: i64 = 0
+    while i < vec_len(names) {
+        if vec_get(names, i) == key {
+            return vec_get(defs, i)
+        }
+        i = i + 1
+    }
+    return ""
+}
+fn pay_pct_add(a: str, b: str) -> str {
+    return pay_money(pay_dadd(pay_dec(a), pay_dec(b)))
+}
+// [emp ДОО, emp ДЗПО, emp ЗОВ, empl ДОО, empl ДЗПО, empl ЗОВ, ТЗПБ]
+fn pay_rate_defaults(cat_in: str, group: str, date: str) -> Vec<str> {
+    let out: Vec<str> = vec_new()
+    let cat = pay_cat_norm(cat_in)
+    let after = group != "before_1960"
+    if cat == "first" {
+        let mut ed = "10.58"
+        let mut ud = "16.72"
+        if after {
+            ed = "8.38"
+            ud = "13.92"
+        }
+        vec_push(out, ed)
+        vec_push(out, "0")
+        vec_push(out, "3.2")
+        vec_push(out, pay_pct_add(ud, "12"))
+        vec_push(out, "12")
+        vec_push(out, "4.8")
+        vec_push(out, "0.5")
+        return out
+    }
+    if cat == "second" {
+        let mut ed = "10.58"
+        let mut ud = "16.72"
+        if after {
+            ed = "8.38"
+            ud = "13.92"
+        }
+        vec_push(out, ed)
+        vec_push(out, "0")
+        vec_push(out, "3.2")
+        vec_push(out, pay_pct_add(ud, "7"))
+        vec_push(out, "7")
+        vec_push(out, "4.8")
+        vec_push(out, "0.5")
+        return out
+    }
+    if cat == "state" || cat == "judicial" {
+        if kv_strcmp(date, "2027-01-01") >= 0 {
+            let base = pay_rate_defaults("third", group, date)
+            let mut i: i64 = 0
+            while i < 6 {
+                vec_push(out, vec_get(base, i))
+                i = i + 1
+            }
+            vec_push(out, "0.7")
+            return out
+        }
+        let mut ed = "4.90"
+        let mut ud = "19.40"
+        let mut edz = "0"
+        let mut udz = "0"
+        if after {
+            ed = "3.90"
+            ud = "15.40"
+            edz = "1"
+            udz = "4"
+        }
+        vec_push(out, pay_pct_add(ed, edz))
+        vec_push(out, edz)
+        vec_push(out, "1.6")
+        vec_push(out, pay_pct_add(ud, udz))
+        vec_push(out, udz)
+        vec_push(out, "6.4")
+        vec_push(out, "0.7")
+        return out
+    }
+    if cat == "teachers" {
+        let mut ed = "10.58"
+        let mut ud = "13.72"
+        let mut edz = "0"
+        let mut udz = "0"
+        if after {
+            ed = "8.38"
+            ud = "10.92"
+            edz = "2.2"
+            udz = "2.8"
+        }
+        vec_push(out, pay_pct_add(ed, edz))
+        vec_push(out, edz)
+        vec_push(out, "3.2")
+        vec_push(out, pay_pct_add(pay_pct_add(ud, udz), "4.3"))
+        vec_push(out, pay_pct_add(udz, "4.3"))
+        vec_push(out, "4.8")
+        vec_push(out, "0.5")
+        return out
+    }
+    if cat == "self_insured" {
+        let mut edoo = "23.30"
+        let mut edz = "0"
+        if after {
+            edoo = "18.30"
+            edz = "5"
+        }
+        vec_push(out, pay_pct_add(edoo, edz))
+        vec_push(out, edz)
+        vec_push(out, "8")
+        vec_push(out, "0")
+        vec_push(out, "0")
+        vec_push(out, "0")
+        vec_push(out, "0")
+        return out
+    }
+    let mut ed = "10.58"
+    let mut ud = "13.72"
+    let mut edz = "0"
+    let mut udz = "0"
+    if after {
+        ed = "8.38"
+        ud = "10.92"
+        edz = "2.2"
+        udz = "2.8"
+    }
+    vec_push(out, pay_pct_add(ed, edz))
+    vec_push(out, edz)
+    vec_push(out, "3.2")
+    vec_push(out, pay_pct_add(ud, udz))
+    vec_push(out, udz)
+    vec_push(out, "4.8")
+    vec_push(out, "0.5")
+    return out
+}
+fn pay_rate_row_insert(db: OrmDb, company_id: i64, cat: str, group: str, from: str, to: str, ed: str, edz: str, ez: str, ud: str, udz: str, uz: str, tzpb: str, tax: str, mw: str, mx: str, sp: str, sn: str, sd: str, notes: str) -> OrmQuery !IO !Net !Time {
+    let cols: Vec<str> = vec_new()
+    let vals: Vec<str> = vec_new()
+    vec_push(cols, "company_id")
+    vec_push(vals, int_to_str(company_id))
+    vec_push(cols, "insurance_category")
+    vec_push(vals, cat)
+    vec_push(cols, "birth_group")
+    vec_push(vals, group)
+    vec_push(cols, "valid_from")
+    vec_push(vals, from)
+    vec_push(cols, "valid_to")
+    vec_push(vals, to)
+    vec_push(cols, "employee_doo_pct")
+    vec_push(vals, ed)
+    vec_push(cols, "employee_dzpo_pct")
+    vec_push(vals, edz)
+    vec_push(cols, "employee_zov_pct")
+    vec_push(vals, ez)
+    vec_push(cols, "employer_doo_pct")
+    vec_push(vals, ud)
+    vec_push(cols, "employer_dzpo_pct")
+    vec_push(vals, udz)
+    vec_push(cols, "employer_zov_pct")
+    vec_push(vals, uz)
+    vec_push(cols, "employer_tzpb_pct")
+    vec_push(vals, tzpb)
+    vec_push(cols, "tax_pct")
+    vec_push(vals, tax)
+    vec_push(cols, "min_wage")
+    vec_push(vals, mw)
+    vec_push(cols, "max_insurance_income")
+    vec_push(vals, mx)
+    vec_push(cols, "sick_pay_pct")
+    vec_push(vals, sp)
+    vec_push(cols, "sick_nssi_pct")
+    vec_push(vals, sn)
+    vec_push(cols, "sick_employer_days")
+    vec_push(vals, sd)
+    vec_push(cols, "notes")
+    vec_push(vals, notes)
+    vec_push(cols, "created_at")
+    vec_push(vals, kv_now_iso()?)
+    return pay_insert(db, pay_rates_table(), cols, vals)
+}
+// Default редове за всяка епоха без съществуващ ред (idempotent).
+fn pay_rates_ensure_defaults(db: OrmDb, company_id: i64) -> OrmDb !IO !Net !Time {
+    let mut d = db
+    let mut e: i64 = 0
+    while e < 4 {
+        let from = pay_epoch_from(e)
+        let q = pay_rates_by_company(d, company_id)?
+        if orm_ok_q(q) == 0 {
+            return d
+        }
+        let mut exists: i64 = 0
+        let mut i: i64 = 0
+        while i < orm_nrows(q) {
+            if orm_cell_by(q, i, "valid_from") == from {
+                exists = 1
+            }
+            i = i + 1
+        }
+        if exists == 0 {
+            let mut mw = pay_epoch_mw(e)
+            let mut mx = pay_epoch_max(e)
+            if kv_strcmp(from, "2026-01-01") < 0 {
+                mw = pay_cfg_str(d, company_id, "min_wage")?
+                mx = pay_cfg_str(d, company_id, "max_insurance_income")?
+            }
+            let ed = pay_cfg_str(d, company_id, "employee_doo_pct")?
+            let edz_a = pay_cfg_str(d, company_id, "employee_dzpo_pct")?
+            let ez = pay_cfg_str(d, company_id, "employee_zov_pct")?
+            let ud = pay_cfg_str(d, company_id, "employer_doo_pct")?
+            let udz_a = pay_cfg_str(d, company_id, "employer_dzpo_pct")?
+            let uz = pay_cfg_str(d, company_id, "employer_zov_pct")?
+            let tzpb = pay_cfg_str(d, company_id, "employer_tzpb_pct")?
+            let tax = pay_cfg_str(d, company_id, "tax_pct")?
+            let sp = pay_cfg_str(d, company_id, "sick_pay_pct")?
+            let sn = pay_cfg_str(d, company_id, "sick_nssi_pct")?
+            let sd = pay_cfg_str(d, company_id, "sick_employer_days")?
+            let to = pay_epoch_to(e)
+            let ins1 = pay_rate_row_insert(d, company_id, "third", "after_1960", from, to, ed, edz_a, ez, ud, udz_a, uz, tzpb, tax, mw, mx, sp, sn, sd, "")?
+            if orm_ok_q(ins1) == 1 {
+                d = orm_db_q(ins1)
+            }
+            let ins2 = pay_rate_row_insert(d, company_id, "third", "before_1960", from, to, ed, "0", ez, ud, "0", uz, tzpb, tax, mw, mx, sp, sn, sd, "")?
+            if orm_ok_q(ins2) == 1 {
+                d = orm_db_q(ins2)
+            }
+        }
+        e = e + 1
+    }
+    return d
+}
+struct PayRates {
+    insurance_category: str,
+    birth_group: str,
+    valid_from: str,
+    employee_doo_pct: str,
+    employee_dzpo_pct: str,
+    employee_zov_pct: str,
+    employer_doo_pct: str,
+    employer_dzpo_pct: str,
+    employer_zov_pct: str,
+    employer_tzpb_pct: str,
+    tax_pct: str,
+    min_wage: str,
+    max_insurance_income: str,
+    sick_pay_pct: str,
+    sick_nssi_pct: str,
+    sick_employer_days: str,
+    db: OrmDb
+}
+fn pay_rates_from_cfg(db: OrmDb, company_id: i64, group: str, date: str) -> PayRates !IO !Net {
+    let mut mw = pay_cfg_str(db, company_id, "min_wage")?
+    let mut mx = pay_cfg_str(db, company_id, "max_insurance_income")?
+    if kv_strcmp(date, "2026-01-01") >= 0 {
+        mw = pay_thresholds_mw(date)
+        mx = pay_thresholds_max(date)
+    }
+    let edz = pay_cfg_str(db, company_id, "employee_dzpo_pct")?
+    let udz = pay_cfg_str(db, company_id, "employer_dzpo_pct")?
+    let mut edz2 = edz
+    let mut udz2 = udz
+    if group == "before_1960" {
+        edz2 = "0"
+        udz2 = "0"
+    }
+    return PayRates {
+        insurance_category: "third",
+        birth_group: group,
+        valid_from: date,
+        employee_doo_pct: pay_cfg_str(db, company_id, "employee_doo_pct")?,
+        employee_dzpo_pct: edz2,
+        employee_zov_pct: pay_cfg_str(db, company_id, "employee_zov_pct")?,
+        employer_doo_pct: pay_cfg_str(db, company_id, "employer_doo_pct")?,
+        employer_dzpo_pct: udz2,
+        employer_zov_pct: pay_cfg_str(db, company_id, "employer_zov_pct")?,
+        employer_tzpb_pct: pay_cfg_str(db, company_id, "employer_tzpb_pct")?,
+        tax_pct: pay_cfg_str(db, company_id, "tax_pct")?,
+        min_wage: mw,
+        max_insurance_income: mx,
+        sick_pay_pct: pay_cfg_str(db, company_id, "sick_pay_pct")?,
+        sick_nssi_pct: pay_cfg_str(db, company_id, "sick_nssi_pct")?,
+        sick_employer_days: pay_cfg_str(db, company_id, "sick_employer_days")?,
+        db: db
+    }
+}
+fn pay_rates_pick(db: OrmDb, company_id: i64, cat: str, group: str, date: str) -> OrmQuery !IO !Net {
+    let q = pay_rates_by_company(db, company_id)?
+    let mut best: i64 = 0 - 1
+    let mut best_from = ""
+    let mut i: i64 = 0
+    while i < orm_nrows(q) {
+        if orm_cell_by(q, i, "insurance_category") == cat && orm_cell_by(q, i, "birth_group") == group {
+            let from = orm_cell_by(q, i, "valid_from")
+            let to = orm_cell_by(q, i, "valid_to")
+            if kv_strcmp(date, from) >= 0 && (to == "" || kv_strcmp(date, to) <= 0) {
+                if best < 0 || kv_strcmp(from, best_from) > 0 {
+                    best = i
+                    best_from = from
+                }
+            }
+        }
+        i = i + 1
+    }
+    return q
+}
+fn pay_rates_row_q(q: OrmQuery, cat: str, group: str, date: str) -> i64 {
+    let mut best: i64 = 0 - 1
+    let mut best_from = ""
+    let mut i: i64 = 0
+    while i < orm_nrows(q) {
+        if orm_cell_by(q, i, "insurance_category") == cat && orm_cell_by(q, i, "birth_group") == group {
+            let from = orm_cell_by(q, i, "valid_from")
+            let to = orm_cell_by(q, i, "valid_to")
+            if kv_strcmp(date, from) >= 0 && (to == "" || kv_strcmp(date, to) <= 0) {
+                if best < 0 || kv_strcmp(from, best_from) > 0 {
+                    best = i
+                    best_from = from
+                }
+            }
+        }
+        i = i + 1
+    }
+    return best
+}
+fn pay_rates_from_row(q: OrmQuery, row: i64, db: OrmDb) -> PayRates {
+    return PayRates {
+        insurance_category: orm_cell_by(q, row, "insurance_category"),
+        birth_group: orm_cell_by(q, row, "birth_group"),
+        valid_from: orm_cell_by(q, row, "valid_from"),
+        employee_doo_pct: orm_cell_by(q, row, "employee_doo_pct"),
+        employee_dzpo_pct: orm_cell_by(q, row, "employee_dzpo_pct"),
+        employee_zov_pct: orm_cell_by(q, row, "employee_zov_pct"),
+        employer_doo_pct: orm_cell_by(q, row, "employer_doo_pct"),
+        employer_dzpo_pct: orm_cell_by(q, row, "employer_dzpo_pct"),
+        employer_zov_pct: orm_cell_by(q, row, "employer_zov_pct"),
+        employer_tzpb_pct: orm_cell_by(q, row, "employer_tzpb_pct"),
+        tax_pct: orm_cell_by(q, row, "tax_pct"),
+        min_wage: orm_cell_by(q, row, "min_wage"),
+        max_insurance_income: orm_cell_by(q, row, "max_insurance_income"),
+        sick_pay_pct: orm_cell_by(q, row, "sick_pay_pct"),
+        sick_nssi_pct: orm_cell_by(q, row, "sick_nssi_pct"),
+        sick_employer_days: orm_cell_by(q, row, "sick_employer_days"),
+        db: db
+    }
+}
+fn pay_rates_resolve(db: OrmDb, company_id: i64, cat_in: str, birth_date: str, date: str) -> PayRates !IO !Net !Time {
+    let mut d = pay_rates_ensure_defaults(db, company_id)?
+    let group = pay_birth_group(birth_date)
+    let cat = pay_cat_norm(cat_in)
+    let q = pay_rates_by_company(d, company_id)?
+    if orm_ok_q(q) == 0 {
+        return pay_rates_from_cfg(d, company_id, group, date)?
+    }
+    d = orm_db_q(q)
+    let mut row = pay_rates_row_q(q, cat, group, date)
+    if row < 0 && cat != "third" {
+        row = pay_rates_row_q(q, "third", group, date)
+    }
+    if row >= 0 {
+        return pay_rates_from_row(q, row, d)
+    }
+    return pay_rates_from_cfg(d, company_id, group, date)?
+}

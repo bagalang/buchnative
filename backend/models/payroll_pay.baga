@@ -1,0 +1,219 @@
+// models/payroll_pay.baga — ТРЗ плащания: отсъствия, корекции, постоянни
+// пера, запори, месечни изчисления (runs/results), осчетоводяващи настройки.
+// Порт на Botyaga.Payroll.{Absences,Adjustments,PayItems,Garnishments,Runs,Posting}.
+// Колоните са JSON в KV; star заявките ги донасят, to_json ги сериализира.
+
+import "ormbaga/orm.baga"
+import "fmrbaga/jsonx.baga"
+import "kvtime.baga"
+import "payroll_core.baga"
+import "std/str/str.baga"
+
+fn pay_abs_table() -> str { return "payroll_absences" }
+fn pay_adj_table() -> str { return "payroll_adjustments" }
+fn pay_items_table() -> str { return "payroll_pay_items" }
+fn pay_garn_table() -> str { return "payroll_garnishments" }
+fn pay_runs_table() -> str { return "payroll_runs" }
+fn pay_results_table() -> str { return "payroll_results" }
+fn pay_posting_table() -> str { return "payroll_posting_settings" }
+
+fn pay_abs_ints() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "id")
+    vec_push(v, "company_id")
+    vec_push(v, "employee_id")
+    vec_push(v, "decl_insured")
+    vec_push(v, "decl_six_months")
+    vec_push(v, "decl_twelve_months")
+    vec_push(v, "decl_use_hours")
+    return v
+}
+
+fn pay_adj_ints() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "id")
+    vec_push(v, "company_id")
+    vec_push(v, "employee_id")
+    vec_push(v, "year")
+    vec_push(v, "month")
+    return v
+}
+
+fn pay_item_ints() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "id")
+    vec_push(v, "company_id")
+    vec_push(v, "is_active")
+    return v
+}
+
+fn pay_item_raws() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "employee_ids")
+    return v
+}
+
+fn pay_garn_ints() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "id")
+    vec_push(v, "company_id")
+    vec_push(v, "employee_id")
+    vec_push(v, "children_count")
+    vec_push(v, "priority")
+    vec_push(v, "is_active")
+    return v
+}
+
+fn pay_run_ints() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "id")
+    vec_push(v, "company_id")
+    vec_push(v, "year")
+    vec_push(v, "month")
+    vec_push(v, "work_days")
+    vec_push(v, "employees_count")
+    vec_push(v, "journal_entry_id")
+    return v
+}
+
+fn pay_res_ints() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "id")
+    vec_push(v, "run_id")
+    vec_push(v, "company_id")
+    vec_push(v, "employee_id")
+    vec_push(v, "work_days")
+    vec_push(v, "paid_leave_days")
+    vec_push(v, "unpaid_days")
+    vec_push(v, "sick_days")
+    vec_push(v, "sick_employer_days")
+    vec_push(v, "sick_nssi_days")
+    return v
+}
+
+fn pay_res_raws() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "garnishment_detail")
+    return v
+}
+
+fn pay_posting_ints() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "id")
+    vec_push(v, "company_id")
+    return v
+}
+
+fn pay_abs_json(q: OrmQuery, row: i64) -> JObj {
+    return pay_row_base(q, row, pay_abs_ints(), vec_new())
+}
+
+fn pay_adj_json(q: OrmQuery, row: i64) -> JObj {
+    return pay_row_base(q, row, pay_adj_ints(), vec_new())
+}
+
+fn pay_item_json(q: OrmQuery, row: i64) -> JObj {
+    return pay_row_base(q, row, pay_item_ints(), pay_item_raws())
+}
+
+fn pay_garn_json(q: OrmQuery, row: i64) -> JObj {
+    return pay_row_base(q, row, pay_garn_ints(), vec_new())
+}
+
+fn pay_run_json(q: OrmQuery, row: i64) -> JObj {
+    return pay_row_base(q, row, pay_run_ints(), vec_new())
+}
+
+fn pay_res_json(q: OrmQuery, row: i64) -> JObj {
+    return pay_row_base(q, row, pay_res_ints(), pay_res_raws())
+}
+
+fn pay_posting_json(q: OrmQuery, row: i64) -> JObj {
+    return pay_row_base(q, row, pay_posting_ints(), vec_new())
+}
+
+fn pay_abs_by_company(db: OrmDb, company_id: i64) -> OrmQuery !IO !Net {
+    return kv_where_star(db, pay_abs_table(), "company_id", int_to_str(company_id))?
+}
+
+fn pay_adj_by_company(db: OrmDb, company_id: i64) -> OrmQuery !IO !Net {
+    return kv_where_star(db, pay_adj_table(), "company_id", int_to_str(company_id))?
+}
+
+fn pay_items_by_company(db: OrmDb, company_id: i64) -> OrmQuery !IO !Net {
+    return kv_where_star(db, pay_items_table(), "company_id", int_to_str(company_id))?
+}
+
+fn pay_garn_by_company(db: OrmDb, company_id: i64) -> OrmQuery !IO !Net {
+    return kv_where_star(db, pay_garn_table(), "company_id", int_to_str(company_id))?
+}
+
+fn pay_runs_by_company(db: OrmDb, company_id: i64) -> OrmQuery !IO !Net {
+    return kv_where_star(db, pay_runs_table(), "company_id", int_to_str(company_id))?
+}
+
+fn pay_res_by_run(db: OrmDb, run_id: i64) -> OrmQuery !IO !Net {
+    return kv_where_star(db, pay_results_table(), "run_id", int_to_str(run_id))?
+}
+
+fn pay_posting_by_company(db: OrmDb, company_id: i64) -> OrmQuery !IO !Net {
+    return kv_where_star(db, pay_posting_table(), "company_id", int_to_str(company_id))?
+}
+
+fn pay_run_find_month(db: OrmDb, company_id: i64, year: i64, month: i64) -> OrmQuery !IO !Net {
+    let a = kv_ix_ids(db, pay_runs_table(), "company_id", int_to_str(company_id))?
+    let b = kv_ix_ids(db, pay_runs_table(), "year", int_to_str(year))?
+    let c = kv_ix_ids(db, pay_runs_table(), "month", int_to_str(month))?
+    let both: Vec<str> = vec_new()
+    let mut i: i64 = 0
+    while i < vec_len(a) {
+        if kv_ids_has(b, vec_get(a, i)) == 1 && kv_ids_has(c, vec_get(a, i)) == 1 {
+            vec_push(both, vec_get(a, i))
+        }
+        i = i + 1
+    }
+    return kv_rows_star(db, pay_runs_table(), both)?
+}
+
+// Име на служител по id — за списъците с отсъствия/корекции/запори.
+fn pay_emp_name_by_id(db: OrmDb, company_id: i64, emp_id: i64) -> str !IO !Net {
+    if emp_id <= 0 {
+        return ""
+    }
+    let q = pay_find_star(db, pay_employees_table(), emp_id)?
+    if orm_ok_q(q) == 0 || orm_nrows(q) < 1 {
+        return ""
+    }
+    if orm_cell_by_i64(q, 0, "company_id") != company_id {
+        return ""
+    }
+    return pay_emp_full_name(q, 0)
+}
+
+fn pay_emp_belongs(db: OrmDb, company_id: i64, emp_id: i64) -> i64 !IO !Net {
+    if emp_id <= 0 {
+        return 0
+    }
+    let q = pay_find_star(db, pay_employees_table(), emp_id)?
+    if orm_ok_q(q) == 0 || orm_nrows(q) < 1 {
+        return 0
+    }
+    if orm_cell_by_i64(q, 0, "company_id") == company_id {
+        return 1
+    }
+    return 0
+}
+
+// Map employee_id → пълно име за списъците с отсъствия/корекции/запори.
+fn pay_emp_names_map(db: OrmDb, company_id: i64) -> Map<i64, str> !IO !Net {
+    let m: Map<i64, str> = map_new()
+    let q = pay_employees_by_company(db, company_id)?
+    if orm_ok_q(q) == 1 {
+        let mut i: i64 = 0
+        while i < orm_nrows(q) {
+            map_set(m, orm_cell_by_i64(q, i, "id"), pay_emp_full_name(q, i))
+            i = i + 1
+        }
+    }
+    return m
+}

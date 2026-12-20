@@ -1,0 +1,343 @@
+// actions/payroll_pril9.baga — НОИ Приложение №9 (болнични листове) чрез
+// вграден шаблон + преглед на болничните за месеца. Windows-1251.
+// Порт на Botyaga.Payroll.Declarations.Pril9.
+
+import "../models/payroll_pay.baga"
+import "../models/payroll_core.baga"
+import "../models/company.baga"
+import "../models/payroll_tpl_pril9.baga"
+import "payroll_util.baga"
+import "payroll_rates.baga"
+import "payroll_dates.baga"
+import "payroll_fmt.baga"
+import "payroll_decls.baga"
+import "payroll_calc.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/action.baga"
+import "fmrbaga/jsonx.baga"
+import "ormbaga/orm.baga"
+import "std/str/str.baga"
+import "bagadecimal/src/decimal.baga"
+import "chronobaga/src/chrono.baga"
+
+fn pay_p9_comp_field(cq: OrmQuery, has: i64, key: str, def: str) -> str {
+    if has == 1 {
+        let v = orm_cell_by(cq, 0, key)
+        if str_trim(v) != "" {
+            return v
+        }
+    }
+    return def
+}
+
+fn pay_p9_chart(a: OrmQuery, row: i64) -> PayStrRes {
+    let raw = str_trim(orm_cell_by(a, row, "sick_number"))
+    if len(raw) == 12 {
+        return PayStrRes { ok: 1, err: "", val: raw }
+    }
+    let mut series = pay_first_char(str_trim(orm_cell_by(a, row, "sick_series")))
+    if series == "" {
+        series = "A"
+    }
+    let digits = pay_digits(raw)
+    let mut year = ""
+    let p = dt_parse_iso(str_trim(orm_cell_by(a, row, "sick_issue_date")))
+    if p.ok == 1 {
+        year = int_to_str(p.value.year)
+    }
+    if len(digits) == 7 && len(year) == 4 {
+        return PayStrRes { ok: 1, err: "", val: concat(series, concat(year, digits)) }
+    }
+    return PayStrRes { ok: 0, err: "Номерът на болничния трябва да е 12 символа или 7 цифри със серия и дата на издаване.", val: "" }
+}
+
+fn pay_p9_hours(empq: OrmQuery, posq: OrmQuery, pos_row: i64) -> i64 {
+    let mut v = dec_zero()
+    if pos_row >= 0 {
+        let lh = pay_dec(orm_cell_by(posq, pos_row, "legal_work_hours"))
+        if dec_gt(lh, dec_zero()) == 1 {
+            v = lh
+        }
+    }
+    if dec_gt(v, dec_zero()) == 0 {
+        v = pay_dec(orm_cell_by(empq, 0, "work_hours_day"))
+    }
+    if dec_le(v, dec_zero()) == 1 {
+        return 8
+    }
+    let h = pay_dec_intpart(v)
+    if h < 1 {
+        return 1
+    }
+    if h > 8 {
+        return 8
+    }
+    return h
+}
+
+fn pay_p9_rows(db: OrmDb, company_id: i64, start: str, finish: str, hours: i64) -> PayStrRes !IO !Net {
+    let sp = dt_parse_iso(start)
+    let ep = dt_parse_iso(finish)
+    if sp.ok == 0 || ep.ok == 0 || dt_gt(sp.value, ep.value) == 1 {
+        return PayStrRes { ok: 0, err: "Невалидни дати на болничния лист.", val: "" }
+    }
+    let wdmap = pay_workday_map(db, company_id, sp.value.year, ep.value.year)?
+    let mut cur = sp.value
+    let mut out = ""
+    let mut guard: i64 = 0
+    while dt_le(cur, ep.value) == 1 && guard < 400 {
+        let last_day = pay_days_in_month(cur.year, cur.month)
+        let month_end = dt_ymd(cur.year, cur.month, last_day)
+        if month_end.ok == 0 {
+            return PayStrRes { ok: 0, err: "Невалиден период на болничния лист.", val: "" }
+        }
+        let mut seg_end = ep.value
+        if dt_lt(month_end.value, ep.value) == 1 {
+            seg_end = month_end.value
+        }
+        let days = pay_wd_range(wdmap, dt_to_iso(cur), dt_to_iso(seg_end))
+        let mut row = "<BSickLeave><SickNumber>1</SickNumber><Month>"
+        row = concat(row, concat(dt_pad2(cur.month), "</Month><Year>"))
+        row = concat(row, concat(int_to_str(cur.year), "</Year><FromDay>"))
+        row = concat(row, concat(dt_pad2(cur.day), "</FromDay><ToDay>"))
+        row = concat(row, concat(dt_pad2(seg_end.day), "</ToDay><Days>"))
+        row = concat(row, concat(int_to_str(days), "</Days><Hours></Hours><PersonalLegalWorkHours>"))
+        row = concat(row, concat(int_to_str(hours), "</PersonalLegalWorkHours></BSickLeave>"))
+        out = concat(out, row)
+        let nx = dt_add_days(month_end.value, 1)
+        if nx.ok == 0 {
+            cur = seg_end
+            guard = 999
+        } else {
+            cur = nx.value
+        }
+        guard = guard + 1
+    }
+    if out == "" {
+        return PayStrRes { ok: 0, err: "Невалиден период на болничния лист.", val: "" }
+    }
+    return PayStrRes { ok: 1, err: "", val: out }
+}
+
+// GET /v1/payroll/pril9/{id}?code_operation=0
+fn act_pay_pril9(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let id = fmr_param_i64(ctx, "id")
+    if id <= 0 {
+        return act_err(pc.db, 400, "invalid id")
+    }
+    let aq = pay_find_owned(pc.db, pay_abs_table(), id, pc.company_id)?
+    if orm_ok_q(aq) == 0 || orm_nrows(aq) < 1 {
+        return act_404(pc.db, "отсъствието не е намерено")
+    }
+    if pay_sick_type(orm_cell_by(aq, 0, "absence_type")) == 0 {
+        return act_err(pc.db, 422, "Приложение №9 е само за болнични листове.")
+    }
+    let emp_id = orm_cell_by_i64(aq, 0, "employee_id")
+    let eq = pay_find_owned(pc.db, pay_employees_table(), emp_id, pc.company_id)?
+    if orm_ok_q(eq) == 0 || orm_nrows(eq) < 1 {
+        return act_404(pc.db, "служителят не е намерен")
+    }
+    let eikr = pay_company_eik(pc.db, pc.company_id)?
+    if eikr.ok == 0 {
+        return act_err(pc.db, 422, "Невалиден ЕИК на фирмата.")
+    }
+    let eik = eikr.val
+    let chartr = pay_p9_chart(aq, 0)
+    if chartr.ok == 0 {
+        return act_err(pc.db, 422, chartr.err)
+    }
+    let pos_id = orm_cell_by_i64(eq, 0, "position_id")
+    let posq = pay_positions_by_company(pc.db, pc.company_id)?
+    let pr = pay_decl_pos_row(posq, pos_id)
+    let hours = pay_p9_hours(eq, posq, pr)
+    let start = orm_cell_by(aq, 0, "start_date")
+    let finish = orm_cell_by(aq, 0, "end_date")
+    let rows = pay_p9_rows(pc.db, pc.company_id, start, finish, hours)?
+    if rows.ok == 0 {
+        return act_err(pc.db, 422, rows.err)
+    }
+    let cq = company_find(pc.db, pc.company_id)?
+    let mut has_c: i64 = 0
+    if orm_ok_q(cq) == 1 && orm_nrows(cq) > 0 {
+        has_c = 1
+    }
+    let cfg_name = pay_cfg_str(pc.db, pc.company_id, "payroll_name")?
+    let cfg_nap = pay_cfg_str(pc.db, pc.company_id, "nap_office")?
+    let mut code_op = str_trim(fmr_query(ctx, "code_operation"))
+    if code_op != "0" && code_op != "1" && code_op != "2" {
+        code_op = "0"
+    }
+    let ts = pay_ts_now_parts()?
+    let dev = pay_decl_dev_eik(pc.db, pc.company_id, eik)?
+    // представител
+    let acc = pay_p9_comp_field(cq, has_c, "accountant_name", "")
+    let mgr = pay_p9_comp_field(cq, has_c, "manager_name", "")
+    let mut rep_raw = acc
+    let mut rep_pos = "Счетоводител"
+    if str_trim(rep_raw) == "" {
+        rep_raw = mgr
+    }
+    if str_trim(acc) == "" && str_trim(mgr) != "" {
+        rep_pos = "Управител"
+    }
+    let rn = pay_split_name(rep_raw)
+    let mut rep_first = rn.first
+    let mut rep_last = rn.last
+    if rep_first == "" {
+        rep_first = "Работодател"
+    }
+    if rep_last == "" && rep_first != "" {
+        rep_last = "Фирма"
+    }
+    let pid = pay_person_id_exact(orm_cell_by(eq, 0, "egn"), orm_cell_by(eq, 0, "lnch"))
+    let mut egn_out = ""
+    let mut flag_out = "0"
+    if pid.ok == 1 {
+        egn_out = pid.number
+        flag_out = pid.kind
+    }
+    let mut t = pay_tpl_pril9()
+    t = pay_tpl_set(t, "NSSI_RO", pay_nssi_ro(cfg_nap))
+    t = pay_tpl_set(t, "NSSI_RO_NAME", pay_xml_text(pay_nssi_ro_name(cfg_nap), 15))
+    t = pay_tpl_set(t, "EIK", pay_xml_text(eik, 13))
+    t = pay_tpl_set(t, "COMPANY_NAME", pay_xml_text(pay_p9_comp_field(cq, has_c, "name", cfg_name), 100))
+    t = pay_tpl_set(t, "REGION", pay_xml_text(pay_p9_comp_field(cq, has_c, "region", "София"), 30))
+    t = pay_tpl_set(t, "SUBREGION", pay_xml_text(pay_p9_comp_field(cq, has_c, "city", "София"), 30))
+    t = pay_tpl_set(t, "CITY", pay_xml_text(pay_p9_comp_field(cq, has_c, "city", "София"), 50))
+    t = pay_tpl_set(t, "POSTAL_CODE", pay_xml_text(pay_p9_comp_field(cq, has_c, "post_code", "1000"), 4))
+    t = pay_tpl_set(t, "ADDRESS", pay_xml_text(pay_p9_comp_field(cq, has_c, "address", ""), 100))
+    t = pay_tpl_set(t, "COMPANY_PHONE", pay_xml_text(pay_p9_comp_field(cq, has_c, "phone", ""), 50))
+    t = pay_tpl_set(t, "COMPANY_EMAIL", pay_xml_text(pay_p9_comp_field(cq, has_c, "email", ""), 50))
+    t = pay_tpl_set(t, "DOC_NUMBER", "1")
+    t = pay_tpl_set(t, "CODE_OPERATION", code_op)
+    t = pay_tpl_set(t, "PATIENTS_CHART_NUMBER", pay_xml_text(chartr.val, 12))
+    t = pay_tpl_set(t, "FIRST_NAME", pay_xml_text(orm_cell_by(eq, 0, "first_name"), 21))
+    t = pay_tpl_set(t, "MIDDLE_NAME", pay_xml_text(orm_cell_by(eq, 0, "middle_name"), 21))
+    t = pay_tpl_set(t, "LAST_NAME", pay_xml_text(orm_cell_by(eq, 0, "last_name"), 42))
+    t = pay_tpl_set(t, "EGN", egn_out)
+    t = pay_tpl_set(t, "FLAG_EGN", flag_out)
+    t = pay_tpl_set(t, "EMPLOYEE_ADDRESS", pay_xml_text(orm_cell_by(eq, 0, "address"), 100))
+    t = pay_tpl_set(t, "EMPLOYEE_PHONE", pay_xml_text(orm_cell_by(eq, 0, "phone"), 50))
+    t = pay_tpl_set(t, "EMPLOYEE_EMAIL", pay_xml_text(orm_cell_by(eq, 0, "email"), 50))
+    t = pay_tpl_set(t, "INSURED_CODE", pay_xml_text(pay_cat_code(orm_cell_by(eq, 0, "insurance_category")), 2))
+    t = pay_tpl_set(t, "REP_FIRST", pay_xml_text(rep_first, 21))
+    t = pay_tpl_set(t, "REP_MIDDLE", pay_xml_text(rn.middle, 21))
+    t = pay_tpl_set(t, "REP_LAST", pay_xml_text(rep_last, 42))
+    t = pay_tpl_set(t, "REP_POSITION", pay_xml_text(rep_pos, 50))
+    t = pay_tpl_set(t, "DATE_SAVED", ts.today_dmy_dash)
+    t = pay_tpl_set(t, "TIME_SAVED", ts.time_hms)
+    t = pay_tpl_set(t, "SOURCE", pay_xml_text(dev, 13))
+    t = pay_tpl_set(t, "SICK_LEAVE_ROWS", rows.val)
+    t = pay_tpl_date(t, "ISSUE", orm_cell_by(aq, 0, "sick_issue_date"))
+    t = pay_tpl_date(t, "START", start)
+    t = pay_tpl_date(t, "END", finish)
+    t = pay_tpl_date(t, "CERT", ts.today_iso)
+    t = pay_tpl_date(t, "EXPORT", ts.today_iso)
+    t = str_replace(t, "encoding=\"utf-8\"", "encoding=\"windows-1251\"")
+    let nm = pay_next_export_name(pc.db, pc.company_id, "Pril9", id)?
+    let data = pay_encode_xml(t)
+    return pay_file_resp(nm.db, data, "application/xml; charset=windows-1251", nm.name)
+}
+
+// GET /v1/payroll/sick-overview?year&month — болничните за месеца с валидация.
+fn act_pay_sick_overview(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let year = parse_int(fmr_query(ctx, "year"))
+    let month = parse_int(fmr_query(ctx, "month"))
+    let ms = pay_month_start(year, month)
+    let me = pay_month_end(year, month)
+    let aq = pay_abs_by_company(pc.db, pc.company_id)?
+    if orm_ok_q(aq) == 0 {
+        return act_err(orm_db_q(aq), 500, orm_err_q(aq))
+    }
+    let names = pay_emp_names_map(pc.db, pc.company_id)?
+    let idx = pay_sorted_idx(aq, "start_date", 0, 0)
+    let mut rows = jarr_new()
+    let mut count: i64 = 0
+    let mut valid_count: i64 = 0
+    let mut i: i64 = 0
+    while i < vec_len(idx) {
+        let row = vec_get(idx, i)
+        let t = orm_cell_by(aq, row, "absence_type")
+        let sd = orm_cell_by(aq, row, "start_date")
+        let ed = orm_cell_by(aq, row, "end_date")
+        let mut inrange: i64 = 0
+        if pay_sick_type(t) == 1 && (sd == "" || kv_strcmp(sd, me) <= 0) && (ed == "" || kv_strcmp(ed, ms) >= 0) {
+            inrange = 1
+        }
+        if inrange == 1 {
+            let eid = orm_cell_by_i64(aq, row, "employee_id")
+            let er = pay_decl_emp_row(pay_employees_by_company(pc.db, pc.company_id)?, eid)
+            let mut issues = jarr_new()
+            let mut valid: i64 = 1
+            let eq = pay_employees_by_company(pc.db, pc.company_id)?
+            let mut ename = ""
+            let mut erow: i64 = 0 - 1
+            let mut k: i64 = 0
+            while k < orm_nrows(eq) {
+                if orm_cell_by_i64(eq, k, "id") == eid {
+                    erow = k
+                }
+                k = k + 1
+            }
+            if erow >= 0 {
+                ename = pay_emp_full_name(eq, erow)
+                let pid = pay_person_id_exact(orm_cell_by(eq, erow, "egn"), orm_cell_by(eq, erow, "lnch"))
+                if pid.ok == 0 {
+                    valid = 0
+                    issues = jarr_str(issues, "Липсва валидно ЕГН/ЛНЧ (10 цифри).")
+                }
+            } else {
+                valid = 0
+                issues = jarr_str(issues, "Липсва валидно ЕГН/ЛНЧ (10 цифри).")
+            }
+            if str_trim(orm_cell_by(aq, row, "sick_series")) == "" || str_trim(orm_cell_by(aq, row, "sick_number")) == "" {
+                valid = 0
+                issues = jarr_str(issues, "Липсва серия/номер на болничния.")
+            }
+            if pay_date_ok(str_trim(orm_cell_by(aq, row, "sick_issue_date"))) == 0 || str_trim(orm_cell_by(aq, row, "sick_issue_date")) == "" {
+                valid = 0
+                issues = jarr_str(issues, "Липсва дата на издаване.")
+            }
+            if sd != "" && ed != "" && kv_strcmp(ed, sd) < 0 {
+                valid = 0
+                issues = jarr_str(issues, "Крайната дата е преди началната.")
+            }
+            let mut o = jobj_new()
+            o = jobj_i64(o, "absence_id", orm_cell_by_i64(aq, row, "id"))
+            o = jobj_i64(o, "employee_id", eid)
+            o = jobj_str(o, "employee_name", ename)
+            o = jobj_str(o, "series", orm_cell_by(aq, row, "sick_series"))
+            o = jobj_str(o, "number", orm_cell_by(aq, row, "sick_number"))
+            o = jobj_str(o, "issue_date", orm_cell_by(aq, row, "sick_issue_date"))
+            o = jobj_str(o, "start_date", sd)
+            o = jobj_str(o, "end_date", ed)
+            o = jobj_bool(o, "valid", valid)
+            o = jobj_arr(o, "issues", issues)
+            rows = jarr_obj(rows, o)
+            count = count + 1
+            if valid == 1 {
+                valid_count = valid_count + 1
+            }
+        }
+        i = i + 1
+    }
+    let mut all_issues = jarr_new()
+    if valid_count < count {
+        all_issues = jarr_str(all_issues, concat(int_to_str(count - valid_count), concat(" от ", concat(int_to_str(count), " болнични имат нередовни данни."))))
+    }
+    let mut o = jobj_new()
+    o = jobj_arr(o, "rows", rows)
+    o = jobj_i64(o, "count", count)
+    o = jobj_i64(o, "valid_count", valid_count)
+    o = jobj_arr(o, "issues", all_issues)
+    return act_ok(orm_db_q(aq), o)
+}

@@ -1,0 +1,326 @@
+// actions/payroll_rates.baga — endpoint-и за осигурителните периоди
+// (категории, CRUD, seed). Логиката е в payroll_rates_core.baga.
+
+import "../models/payroll_core.baga"
+import "payroll_util.baga"
+import "payroll_setup.baga"
+import "payroll_rates_core.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/action.baga"
+import "fmrbaga/jsonx.baga"
+import "ormbaga/orm.baga"
+import "std/json/json.baga"
+import "std/str/str.baga"
+import "bagadecimal/src/decimal.baga"
+import "chronobaga/src/chrono.baga"
+
+// ── endpoints ─────────────────────────────────────────────────────────────
+
+fn act_pay_rate_categories(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let auth = act_require_perm(ctx, db, "accounting:read")?
+    if auth.ok == 0 {
+        return auth.out
+    }
+    let keys = pay_cat_keys()
+    let codes = pay_cat_codes()
+    let labels = pay_cat_labels()
+    let mut arr = jarr_new()
+    let mut i: i64 = 0
+    while i < vec_len(keys) {
+        let mut o = jobj_new()
+        o = jobj_str(o, "key", vec_get(keys, i))
+        o = jobj_str(o, "code", vec_get(codes, i))
+        o = jobj_str(o, "label", vec_get(labels, i))
+        arr = jarr_obj(arr, o)
+        i = i + 1
+    }
+    return act_json(db, 200, jarr_encode(arr))
+}
+
+fn act_pay_rate_periods_index(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let d = pay_rates_ensure_defaults(pc.db, pc.company_id)?
+    let q = pay_rates_by_company(d, pc.company_id)?
+    if orm_ok_q(q) == 0 {
+        return act_err(orm_db_q(q), 500, orm_err_q(q))
+    }
+    let arr = pay_arr_sorted(q, pay_rate_ints(), vec_new(), "valid_from", 1, 0)
+    return act_json(orm_db_q(q), 200, jarr_encode(arr))
+}
+
+fn pay_rate_names() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "insurance_category")
+    vec_push(v, "birth_group")
+    vec_push(v, "valid_from")
+    vec_push(v, "valid_to")
+    vec_push(v, "employee_doo_pct")
+    vec_push(v, "employee_dzpo_pct")
+    vec_push(v, "employee_zov_pct")
+    vec_push(v, "employer_doo_pct")
+    vec_push(v, "employer_dzpo_pct")
+    vec_push(v, "employer_zov_pct")
+    vec_push(v, "employer_tzpb_pct")
+    vec_push(v, "tax_pct")
+    vec_push(v, "min_wage")
+    vec_push(v, "max_insurance_income")
+    vec_push(v, "sick_pay_pct")
+    vec_push(v, "sick_nssi_pct")
+    vec_push(v, "sick_employer_days")
+    vec_push(v, "notes")
+    return v
+}
+
+fn pay_rate_defs() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "third")
+    vec_push(v, "after_1960")
+    vec_push(v, "")
+    vec_push(v, "")
+    vec_push(v, "0")
+    vec_push(v, "0")
+    vec_push(v, "0")
+    vec_push(v, "0")
+    vec_push(v, "0")
+    vec_push(v, "0")
+    vec_push(v, "0")
+    vec_push(v, "10")
+    vec_push(v, "0")
+    vec_push(v, "0")
+    vec_push(v, "70")
+    vec_push(v, "80")
+    vec_push(v, "2")
+    vec_push(v, "")
+    return v
+}
+
+fn pay_rate_pct_fields() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "employee_doo_pct")
+    vec_push(v, "employee_dzpo_pct")
+    vec_push(v, "employee_zov_pct")
+    vec_push(v, "employer_doo_pct")
+    vec_push(v, "employer_dzpo_pct")
+    vec_push(v, "employer_zov_pct")
+    vec_push(v, "employer_tzpb_pct")
+    vec_push(v, "tax_pct")
+    vec_push(v, "min_wage")
+    vec_push(v, "max_insurance_income")
+    vec_push(v, "sick_pay_pct")
+    vec_push(v, "sick_nssi_pct")
+    vec_push(v, "sick_employer_days")
+    return v
+}
+
+fn pay_rate_build(doc: JsonDoc, root: i64, baseq: OrmQuery, has_row: i64) -> PayRateBuild {
+    let names = pay_rate_names()
+    let defs = pay_rate_defs()
+    let amts = pay_rate_pct_fields()
+    let cols: Vec<str> = vec_new()
+    let vals: Vec<str> = vec_new()
+    let mut i: i64 = 0
+    while i < vec_len(names) {
+        let nm = vec_get(names, i)
+        let mut base = vec_get(defs, i)
+        if has_row == 1 {
+            base = orm_cell_by(baseq, 0, nm)
+        }
+        let mut v = str_trim(pay_s(doc, root, nm, base))
+        if pay_list_has(amts, nm) == 1 {
+            if v == "" {
+                v = "0"
+            }
+            if pay_num_ok(v) == 0 {
+                return PayRateBuild { ok: 0, err: concat(nm, ": невалидна числова стойност"), cols: cols, vals: vals }
+            }
+        }
+        vec_push(cols, nm)
+        vec_push(vals, v)
+        i = i + 1
+    }
+    let from = pay_get_val(cols, vals, "valid_from")
+    if from == "" || pay_date_ok(from) == 0 {
+        return PayRateBuild { ok: 0, err: "valid_from: е задължителна (ГГГГ-ММ-ДД)", cols: cols, vals: vals }
+    }
+    let to = pay_get_val(cols, vals, "valid_to")
+    if to != "" && pay_date_ok(to) == 0 {
+        return PayRateBuild { ok: 0, err: "valid_to: невалидна дата (ГГГГ-ММ-ДД)", cols: cols, vals: vals }
+    }
+    if to != "" && kv_strcmp(to, from) < 0 {
+        return PayRateBuild { ok: 0, err: "valid_to: крайната дата не може да е преди началната", cols: cols, vals: vals }
+    }
+    pay_set_val(cols, vals, "insurance_category", pay_cat_norm(pay_get_val(cols, vals, "insurance_category")))
+    let mut bg = pay_get_val(cols, vals, "birth_group")
+    if bg != "before_1960" {
+        bg = "after_1960"
+    }
+    pay_set_val(cols, vals, "birth_group", bg)
+    // ДЗПО е подмножество на ДОО — не може да го надхвърля.
+    if dec_gt(pay_dec(pay_get_val(cols, vals, "employee_dzpo_pct")), pay_dec(pay_get_val(cols, vals, "employee_doo_pct"))) == 1 {
+        pay_set_val(cols, vals, "employee_dzpo_pct", pay_get_val(cols, vals, "employee_doo_pct"))
+    }
+    if dec_gt(pay_dec(pay_get_val(cols, vals, "employer_dzpo_pct")), pay_dec(pay_get_val(cols, vals, "employer_doo_pct"))) == 1 {
+        pay_set_val(cols, vals, "employer_dzpo_pct", pay_get_val(cols, vals, "employer_doo_pct"))
+    }
+    return PayRateBuild { ok: 1, err: "", cols: cols, vals: vals }
+}
+
+fn act_pay_rate_periods_create(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let rq = pay_req(ctx, pc.db)
+    if rq.ok == 0 {
+        return rq.out
+    }
+    let bad = pay_bad_num(rq.doc, rq.root, pay_rate_pct_fields())
+    if bad != "" {
+        return act_err(pc.db, 422, concat(bad, ": невалидна числова стойност"))
+    }
+    let b = pay_rate_build(rq.doc, rq.root, kv_query_empty(pc.db, vec_new()), 0)
+    if b.ok == 0 {
+        return act_err(pc.db, 422, b.err)
+    }
+    let fc: Vec<str> = vec_new()
+    let fv: Vec<str> = vec_new()
+    vec_push(fc, "company_id")
+    vec_push(fv, int_to_str(pc.company_id))
+    let mut i: i64 = 0
+    while i < vec_len(b.cols) {
+        vec_push(fc, vec_get(b.cols, i))
+        vec_push(fv, vec_get(b.vals, i))
+        i = i + 1
+    }
+    vec_push(fc, "created_at")
+    vec_push(fv, kv_now_iso()?)
+    let ins = pay_insert(pc.db, pay_rates_table(), fc, fv)?
+    if orm_ok_q(ins) == 0 || orm_nrows(ins) < 1 {
+        return act_err(orm_db_q(ins), 500, "rate period insert failed")
+    }
+    let nid = orm_cell_by_i64(ins, 0, "id")
+    let q = pay_find_star(orm_db_q(ins), pay_rates_table(), nid)?
+    return act_created(orm_db_q(q), pay_rate_json(q, 0))
+}
+
+fn act_pay_rate_periods_update(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let id = fmr_param_i64(ctx, "id")
+    if id <= 0 {
+        return act_err(pc.db, 400, "invalid id")
+    }
+    let rq = pay_req(ctx, pc.db)
+    if rq.ok == 0 {
+        return rq.out
+    }
+    let q = pay_find_owned(pc.db, pay_rates_table(), id, pc.company_id)?
+    if orm_ok_q(q) == 0 || orm_nrows(q) < 1 {
+        return act_404(pc.db, "периодът не е намерен")
+    }
+    let bad = pay_bad_num(rq.doc, rq.root, pay_rate_pct_fields())
+    if bad != "" {
+        return act_err(pc.db, 422, concat(bad, ": невалидна числова стойност"))
+    }
+    let b = pay_rate_build(rq.doc, rq.root, q, 1)
+    if b.ok == 0 {
+        return act_err(pc.db, 422, b.err)
+    }
+    let up = pay_update(pc.db, pay_rates_table(), id, b.cols, b.vals)?
+    if orm_ok(up) == 0 {
+        return act_err(orm_db_exec(up), 500, orm_err_exec(up))
+    }
+    let q2 = pay_find_star(orm_db_exec(up), pay_rates_table(), id)?
+    if orm_ok_q(q2) == 0 || orm_nrows(q2) < 1 {
+        return act_404(orm_db_q(q2), "периодът не е намерен")
+    }
+    return act_ok(orm_db_q(q2), pay_rate_json(q2, 0))
+}
+
+fn act_pay_rate_periods_delete(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let id = fmr_param_i64(ctx, "id")
+    if id <= 0 {
+        return act_err(pc.db, 400, "invalid id")
+    }
+    let q = pay_find_owned(pc.db, pay_rates_table(), id, pc.company_id)?
+    if orm_ok_q(q) == 0 || orm_nrows(q) < 1 {
+        return act_404(pc.db, "периодът не е намерен")
+    }
+    let del = pay_delete(pc.db, pay_rates_table(), id)?
+    if orm_ok(del) == 0 {
+        return act_err(orm_db_exec(del), 500, orm_err_exec(del))
+    }
+    return act_no_content(orm_db_exec(del))
+}
+
+fn act_pay_rate_periods_seed(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 {
+        return pc.out
+    }
+    let rq = pay_req(ctx, pc.db)
+    if rq.ok == 0 {
+        return rq.out
+    }
+    let from = str_trim(pay_s(rq.doc, rq.root, "valid_from", ""))
+    if from == "" || pay_date_ok(from) == 0 {
+        return act_err(pc.db, 422, "Началната дата е задължителна (ГГГГ-ММ-ДД).")
+    }
+    let mut mw = pay_cfg_str(pc.db, pc.company_id, "min_wage")?
+    let mut mx = pay_cfg_str(pc.db, pc.company_id, "max_insurance_income")?
+    if kv_strcmp(from, "2026-01-01") >= 0 {
+        mw = pay_thresholds_mw(from)
+        mx = pay_thresholds_max(from)
+    }
+    let tax = pay_cfg_str(pc.db, pc.company_id, "tax_pct")?
+    let sp = pay_cfg_str(pc.db, pc.company_id, "sick_pay_pct")?
+    let sn = pay_cfg_str(pc.db, pc.company_id, "sick_nssi_pct")?
+    let sd = pay_cfg_str(pc.db, pc.company_id, "sick_employer_days")?
+    let cats = pay_cat_keys()
+    let mut created: i64 = 0
+    let mut d = pc.db
+    let mut ci: i64 = 0
+    while ci < vec_len(cats) {
+        let cat = vec_get(cats, ci)
+        let mut gi: i64 = 0
+        while gi < 2 {
+            let mut group = "after_1960"
+            if gi == 1 {
+                group = "before_1960"
+            }
+            let q0 = pay_rates_by_company(d, pc.company_id)?
+            d = orm_db_q(q0)
+            let mut exists: i64 = 0
+            let mut r: i64 = 0
+            while r < orm_nrows(q0) {
+                if orm_cell_by(q0, r, "insurance_category") == cat && orm_cell_by(q0, r, "birth_group") == group && orm_cell_by(q0, r, "valid_from") == from {
+                    exists = 1
+                }
+                r = r + 1
+            }
+            if exists == 0 {
+                let defs = pay_rate_defaults(cat, group, from)
+                let ins = pay_rate_row_insert(d, pc.company_id, cat, group, from, "", vec_get(defs, 0), vec_get(defs, 1), vec_get(defs, 2), vec_get(defs, 3), vec_get(defs, 4), vec_get(defs, 5), vec_get(defs, 6), tax, mw, mx, sp, sn, sd, "")?
+                if orm_ok_q(ins) == 1 {
+                    d = orm_db_q(ins)
+                    created = created + 1
+                }
+            }
+            gi = gi + 1
+        }
+        ci = ci + 1
+    }
+    let mut o = jobj_new()
+    o = jobj_i64(o, "created", created)
+    return act_ok(d, o)
+}

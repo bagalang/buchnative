@@ -1,0 +1,221 @@
+// routes_payroll.baga — ТРЗ (payroll) маршрути: регистрация + диспечер.
+// Отделен от routes.baga заради filesize gate (600 реда).
+import "actions/payroll_setup.baga"
+import "actions/payroll_people.baga"
+import "actions/payroll_terms.baga"
+import "actions/payroll_calendar.baga"
+import "actions/payroll_rates.baga"
+import "actions/payroll_absences.baga"
+import "actions/payroll_items.baga"
+import "actions/payroll_runs.baga"
+import "actions/payroll_posting.baga"
+import "actions/payroll_decls.baga"
+import "actions/payroll_d6.baga"
+import "actions/payroll_etz.baga"
+import "actions/payroll_pril9.baga"
+import "actions/payroll_pril10.baga"
+import "actions/payroll_time.baga"
+import "actions/payroll_piece.baga"
+import "actions/payroll_civil.baga"
+import "actions/payroll_documents.baga"
+import "actions/payroll_mass.baga"
+import "actions/payroll_reports.baga"
+import "routes_rid.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/respond.baga"
+import "ormbaga/orm.baga"
+
+struct PayDispatch {
+    handled: i64,
+    out: FmrOut
+}
+
+fn fmr_register_payroll(app_in: FmrApp) -> FmrApp {
+    let mut app = app_in
+    app = fmr_route_meta(app, "GET", "/v1/payroll/settings", RID_PAY_SETTINGS_GET(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "PUT", "/v1/payroll/settings", RID_PAY_SETTINGS_PUT(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/positions", RID_PAY_POS_INDEX(), "", "payroll", 0, "", "-", "200", "limit,offset")
+    app = fmr_route_meta(app, "POST", "/v1/payroll/positions", RID_PAY_POS_CREATE(), "", "payroll", 0, "", "-", "201", "")
+    app = fmr_route_meta(app, "PATCH", "/v1/payroll/positions/{id}", RID_PAY_POS_UPDATE(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "DELETE", "/v1/payroll/positions/{id}", RID_PAY_POS_DELETE(), "", "payroll", 0, "", "-", "204", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/employees", RID_PAY_EMP_INDEX(), "", "payroll", 0, "", "-", "200", "limit,offset")
+    app = fmr_route_meta(app, "POST", "/v1/payroll/employees", RID_PAY_EMP_CREATE(), "", "payroll", 0, "", "-", "201", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/employees/{id}/terms", RID_PAY_TERM_INDEX(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/payroll/employees/{id}/terms", RID_PAY_TERM_CREATE(), "", "payroll", 0, "", "-", "201", "")
+    app = fmr_route_meta(app, "PATCH", "/v1/payroll/employee-terms/{id}", RID_PAY_TERM_UPDATE(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "DELETE", "/v1/payroll/employee-terms/{id}", RID_PAY_TERM_DELETE(), "", "payroll", 0, "", "-", "204", "")
+    app = fmr_route_meta(app, "PATCH", "/v1/payroll/employees/{id}", RID_PAY_EMP_UPDATE(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "DELETE", "/v1/payroll/employees/{id}", RID_PAY_EMP_DELETE(), "", "payroll", 0, "", "-", "204", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/holidays", RID_PAY_HOL_INDEX(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/payroll/holidays", RID_PAY_HOL_CREATE(), "", "payroll", 0, "", "-", "201", "")
+    app = fmr_route_meta(app, "DELETE", "/v1/payroll/holidays/{id}", RID_PAY_HOL_DELETE(), "", "payroll", 0, "", "-", "204", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/calendar/{year}/{month}", RID_PAY_CAL_GET(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "PUT", "/v1/payroll/calendar/{year}/{month}", RID_PAY_CAL_PUT(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/rate-categories", RID_PAY_RATE_CATS(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/rate-periods", RID_PAY_RATE_INDEX(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/payroll/rate-periods", RID_PAY_RATE_CREATE(), "", "payroll", 0, "", "-", "201", "")
+    app = fmr_route_meta(app, "POST", "/v1/payroll/rate-periods/seed", RID_PAY_RATE_SEED(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "PATCH", "/v1/payroll/rate-periods/{id}", RID_PAY_RATE_UPDATE(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "DELETE", "/v1/payroll/rate-periods/{id}", RID_PAY_RATE_DELETE(), "", "payroll", 0, "", "-", "204", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/absences", RID_PAY_ABS_INDEX(), "", "payroll", 0, "", "-", "200", "employee_id")
+    app = fmr_route_meta(app, "POST", "/v1/payroll/absences", RID_PAY_ABS_CREATE(), "", "payroll", 0, "", "-", "201", "")
+    app = fmr_route_meta(app, "PATCH", "/v1/payroll/absences/{id}", RID_PAY_ABS_UPDATE(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "DELETE", "/v1/payroll/absences/{id}", RID_PAY_ABS_DELETE(), "", "payroll", 0, "", "-", "204", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/adjustments", RID_PAY_ADJ_INDEX(), "", "payroll", 0, "", "-", "200", "employee_id,year,month")
+    app = fmr_route_meta(app, "POST", "/v1/payroll/adjustments", RID_PAY_ADJ_CREATE(), "", "payroll", 0, "", "-", "201", "")
+    app = fmr_route_meta(app, "PATCH", "/v1/payroll/adjustments/{id}", RID_PAY_ADJ_UPDATE(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "DELETE", "/v1/payroll/adjustments/{id}", RID_PAY_ADJ_DELETE(), "", "payroll", 0, "", "-", "204", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/pay-items", RID_PAY_ITEM_INDEX(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/payroll/pay-items", RID_PAY_ITEM_CREATE(), "", "payroll", 0, "", "-", "201", "")
+    app = fmr_route_meta(app, "PATCH", "/v1/payroll/pay-items/{id}", RID_PAY_ITEM_UPDATE(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "DELETE", "/v1/payroll/pay-items/{id}", RID_PAY_ITEM_DELETE(), "", "payroll", 0, "", "-", "204", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/garnishments", RID_PAY_GARN_INDEX(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/payroll/garnishments", RID_PAY_GARN_CREATE(), "", "payroll", 0, "", "-", "201", "")
+    app = fmr_route_meta(app, "PATCH", "/v1/payroll/garnishments/{id}", RID_PAY_GARN_UPDATE(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "DELETE", "/v1/payroll/garnishments/{id}", RID_PAY_GARN_DELETE(), "", "payroll", 0, "", "-", "204", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/runs", RID_PAY_RUNS_INDEX(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/payroll/calculate", RID_PAY_CALCULATE(), "", "payroll", 0, "", "-", "201", "")
+    app = fmr_route_meta(app, "POST", "/v1/payroll/runs/{id}/status", RID_PAY_RUN_STATUS(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/payroll/runs/{id}/post", RID_PAY_RUN_POST(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/payroll/runs/{id}/unpost", RID_PAY_RUN_UNPOST(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "DELETE", "/v1/payroll/runs/{id}", RID_PAY_RUN_DELETE(), "", "payroll", 0, "", "-", "204", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/runs/{year}/{month}/d1-preview", RID_PAY_D1_PREVIEW(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/runs/{year}/{month}/d1", RID_PAY_D1(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/runs/{year}/{month}/d6", RID_PAY_D6(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/runs/{year}/{month}/d6-tax", RID_PAY_D6_TAX(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/payroll/etz", RID_PAY_ETZ(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/payroll/etz123", RID_PAY_ETZ123(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/sick-overview", RID_PAY_SICK_OVERVIEW(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/pril9/{id}", RID_PAY_PRIL9(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/benefit-absences", RID_PAY_BENEFIT_ABS(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/pril10/{id}", RID_PAY_PRIL10(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/runs/{year}/{month}", RID_PAY_RUN_DETAIL(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/posting-settings", RID_PAY_POSTING_GET(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "PUT", "/v1/payroll/posting-settings", RID_PAY_POSTING_PUT(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/shifts", RID_PAY_SHIFT_INDEX(), "", "payroll", 0, "", "-", "200", "limit,offset")
+    app = fmr_route_meta(app, "POST", "/v1/payroll/shifts", RID_PAY_SHIFT_CREATE(), "", "payroll", 0, "", "-", "201", "")
+    app = fmr_route_meta(app, "PATCH", "/v1/payroll/shifts/{id}", RID_PAY_SHIFT_UPDATE(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "DELETE", "/v1/payroll/shifts/{id}", RID_PAY_SHIFT_DELETE(), "", "payroll", 0, "", "-", "204", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/schedules", RID_PAY_SCHED_GET(), "", "payroll", 0, "", "-", "200", "employee_id,year,month")
+    app = fmr_route_meta(app, "PUT", "/v1/payroll/schedules", RID_PAY_SCHED_SAVE(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/payroll/schedules/copy", RID_PAY_SCHED_COPY(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/piece-cards", RID_PAY_PC_INDEX(), "", "payroll", 0, "", "-", "200", "limit,offset")
+    app = fmr_route_meta(app, "POST", "/v1/payroll/piece-cards", RID_PAY_PC_CREATE(), "", "payroll", 0, "", "-", "201", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/piece-cards/{id}", RID_PAY_PC_SHOW(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "PATCH", "/v1/payroll/piece-cards/{id}", RID_PAY_PC_UPDATE(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "DELETE", "/v1/payroll/piece-cards/{id}", RID_PAY_PC_DELETE(), "", "payroll", 0, "", "-", "204", "")
+    app = fmr_route_meta(app, "POST", "/v1/payroll/piece-cards/{id}/status", RID_PAY_PC_STATUS(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/civil-contracts", RID_PAY_CIVIL_INDEX(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/payroll/civil-contracts", RID_PAY_CIVIL_CREATE(), "", "payroll", 0, "", "-", "201", "")
+    app = fmr_route_meta(app, "PATCH", "/v1/payroll/civil-contracts/{id}", RID_PAY_CIVIL_UPDATE(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "DELETE", "/v1/payroll/civil-contracts/{id}", RID_PAY_CIVIL_DELETE(), "", "payroll", 0, "", "-", "204", "")
+    app = fmr_route_meta(app, "POST", "/v1/payroll/civil-contracts/{id}/paid", RID_PAY_CIVIL_PAID(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/doc-context", RID_PAY_DOC_CONTEXT(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/documents", RID_PAY_DOC_INDEX(), "", "payroll", 0, "", "-", "200", "employee_id")
+    app = fmr_route_meta(app, "POST", "/v1/payroll/documents", RID_PAY_DOC_CREATE(), "", "payroll", 0, "", "-", "201", "")
+    app = fmr_route_meta(app, "PATCH", "/v1/payroll/documents/{id}", RID_PAY_DOC_UPDATE(), "", "payroll", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "DELETE", "/v1/payroll/documents/{id}", RID_PAY_DOC_DELETE(), "", "payroll", 0, "", "-", "204", "")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/mass-payments/preview", RID_PAY_MASS_PREVIEW(), "", "payroll", 0, "", "-", "200", "year,month,payment_date,include_egn,basis")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/mass-payments/export", RID_PAY_MASS_EXPORT(), "", "payroll", 0, "", "-", "200", "year,month,payment_date,include_egn,basis")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/timesheet", RID_PAY_TIMESHEET(), "", "payroll", 0, "", "-", "200", "year,month")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/vacations", RID_PAY_VACATIONS(), "", "payroll", 0, "", "-", "200", "year")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/leave-schedule", RID_PAY_LEAVE_SCHEDULE(), "", "payroll", 0, "", "-", "200", "year")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/self-insured", RID_PAY_SELF_INSURED(), "", "payroll", 0, "", "-", "200", "year")
+    app = fmr_route_meta(app, "GET", "/v1/payroll/annual-reports", RID_PAY_ANNUAL(), "", "payroll", 0, "", "-", "200", "year")
+    return app
+}
+
+fn fmr_dispatch_payroll(id: i64, ctx: FmrCtx, db: OrmDb) -> PayDispatch !IO !Net !Random !Time {
+    if id == RID_PAY_SETTINGS_GET() { return PayDispatch { handled: 1, out: act_pay_settings_get(ctx, db) } }
+    if id == RID_PAY_SETTINGS_PUT() { return PayDispatch { handled: 1, out: act_pay_settings_save(ctx, db) } }
+    if id == RID_PAY_POS_INDEX() { return PayDispatch { handled: 1, out: act_pay_positions_index(ctx, db) } }
+    if id == RID_PAY_POS_CREATE() { return PayDispatch { handled: 1, out: act_pay_positions_create(ctx, db) } }
+    if id == RID_PAY_POS_UPDATE() { return PayDispatch { handled: 1, out: act_pay_positions_update(ctx, db) } }
+    if id == RID_PAY_POS_DELETE() { return PayDispatch { handled: 1, out: act_pay_positions_delete(ctx, db) } }
+    if id == RID_PAY_EMP_INDEX() { return PayDispatch { handled: 1, out: act_pay_employees_index(ctx, db) } }
+    if id == RID_PAY_EMP_CREATE() { return PayDispatch { handled: 1, out: act_pay_employees_create(ctx, db) } }
+    if id == RID_PAY_TERM_INDEX() { return PayDispatch { handled: 1, out: act_pay_terms_index(ctx, db) } }
+    if id == RID_PAY_TERM_CREATE() { return PayDispatch { handled: 1, out: act_pay_terms_create(ctx, db) } }
+    if id == RID_PAY_TERM_UPDATE() { return PayDispatch { handled: 1, out: act_pay_terms_update(ctx, db) } }
+    if id == RID_PAY_TERM_DELETE() { return PayDispatch { handled: 1, out: act_pay_terms_delete(ctx, db) } }
+    if id == RID_PAY_EMP_UPDATE() { return PayDispatch { handled: 1, out: act_pay_employees_update(ctx, db) } }
+    if id == RID_PAY_EMP_DELETE() { return PayDispatch { handled: 1, out: act_pay_employees_delete(ctx, db) } }
+    if id == RID_PAY_HOL_INDEX() { return PayDispatch { handled: 1, out: act_pay_holidays_index(ctx, db) } }
+    if id == RID_PAY_HOL_CREATE() { return PayDispatch { handled: 1, out: act_pay_holidays_create(ctx, db) } }
+    if id == RID_PAY_HOL_DELETE() { return PayDispatch { handled: 1, out: act_pay_holidays_delete(ctx, db) } }
+    if id == RID_PAY_CAL_GET() { return PayDispatch { handled: 1, out: act_pay_calendar_get(ctx, db) } }
+    if id == RID_PAY_CAL_PUT() { return PayDispatch { handled: 1, out: act_pay_calendar_save(ctx, db) } }
+    if id == RID_PAY_RATE_CATS() { return PayDispatch { handled: 1, out: act_pay_rate_categories(ctx, db) } }
+    if id == RID_PAY_RATE_INDEX() { return PayDispatch { handled: 1, out: act_pay_rate_periods_index(ctx, db) } }
+    if id == RID_PAY_RATE_CREATE() { return PayDispatch { handled: 1, out: act_pay_rate_periods_create(ctx, db) } }
+    if id == RID_PAY_RATE_SEED() { return PayDispatch { handled: 1, out: act_pay_rate_periods_seed(ctx, db) } }
+    if id == RID_PAY_RATE_UPDATE() { return PayDispatch { handled: 1, out: act_pay_rate_periods_update(ctx, db) } }
+    if id == RID_PAY_RATE_DELETE() { return PayDispatch { handled: 1, out: act_pay_rate_periods_delete(ctx, db) } }
+    if id == RID_PAY_ABS_INDEX() { return PayDispatch { handled: 1, out: act_pay_absences_index(ctx, db) } }
+    if id == RID_PAY_ABS_CREATE() { return PayDispatch { handled: 1, out: act_pay_absences_create(ctx, db) } }
+    if id == RID_PAY_ABS_UPDATE() { return PayDispatch { handled: 1, out: act_pay_absences_update(ctx, db) } }
+    if id == RID_PAY_ABS_DELETE() { return PayDispatch { handled: 1, out: act_pay_absences_delete(ctx, db) } }
+    if id == RID_PAY_ADJ_INDEX() { return PayDispatch { handled: 1, out: act_pay_adjustments_index(ctx, db) } }
+    if id == RID_PAY_ADJ_CREATE() { return PayDispatch { handled: 1, out: act_pay_adjustments_create(ctx, db) } }
+    if id == RID_PAY_ADJ_UPDATE() { return PayDispatch { handled: 1, out: act_pay_adjustments_update(ctx, db) } }
+    if id == RID_PAY_ADJ_DELETE() { return PayDispatch { handled: 1, out: act_pay_adjustments_delete(ctx, db) } }
+    if id == RID_PAY_ITEM_INDEX() { return PayDispatch { handled: 1, out: act_pay_items_index(ctx, db) } }
+    if id == RID_PAY_ITEM_CREATE() { return PayDispatch { handled: 1, out: act_pay_items_create(ctx, db) } }
+    if id == RID_PAY_ITEM_UPDATE() { return PayDispatch { handled: 1, out: act_pay_items_update(ctx, db) } }
+    if id == RID_PAY_ITEM_DELETE() { return PayDispatch { handled: 1, out: act_pay_items_delete(ctx, db) } }
+    if id == RID_PAY_GARN_INDEX() { return PayDispatch { handled: 1, out: act_pay_garnishments_index(ctx, db) } }
+    if id == RID_PAY_GARN_CREATE() { return PayDispatch { handled: 1, out: act_pay_garnishments_create(ctx, db) } }
+    if id == RID_PAY_GARN_UPDATE() { return PayDispatch { handled: 1, out: act_pay_garnishments_update(ctx, db) } }
+    if id == RID_PAY_GARN_DELETE() { return PayDispatch { handled: 1, out: act_pay_garnishments_delete(ctx, db) } }
+    if id == RID_PAY_RUNS_INDEX() { return PayDispatch { handled: 1, out: act_pay_runs_index(ctx, db) } }
+    if id == RID_PAY_CALCULATE() { return PayDispatch { handled: 1, out: act_pay_calculate(ctx, db) } }
+    if id == RID_PAY_RUN_STATUS() { return PayDispatch { handled: 1, out: act_pay_run_status(ctx, db) } }
+    if id == RID_PAY_RUN_POST() { return PayDispatch { handled: 1, out: act_pay_run_post(ctx, db) } }
+    if id == RID_PAY_RUN_UNPOST() { return PayDispatch { handled: 1, out: act_pay_run_unpost(ctx, db) } }
+    if id == RID_PAY_RUN_DELETE() { return PayDispatch { handled: 1, out: act_pay_run_delete(ctx, db) } }
+    if id == RID_PAY_RUN_DETAIL() { return PayDispatch { handled: 1, out: act_pay_runs_detail(ctx, db) } }
+    if id == RID_PAY_POSTING_GET() { return PayDispatch { handled: 1, out: act_pay_posting_settings_get(ctx, db) } }
+    if id == RID_PAY_POSTING_PUT() { return PayDispatch { handled: 1, out: act_pay_posting_settings_save(ctx, db) } }
+    if id == RID_PAY_D1_PREVIEW() { return PayDispatch { handled: 1, out: act_pay_decl_overview(ctx, db) } }
+    if id == RID_PAY_D1() { return PayDispatch { handled: 1, out: act_pay_d1(ctx, db) } }
+    if id == RID_PAY_D6() { return PayDispatch { handled: 1, out: act_pay_d6(ctx, db) } }
+    if id == RID_PAY_D6_TAX() { return PayDispatch { handled: 1, out: act_pay_d6_tax(ctx, db) } }
+    if id == RID_PAY_ETZ() { return PayDispatch { handled: 1, out: act_pay_etz(ctx, db) } }
+    if id == RID_PAY_ETZ123() { return PayDispatch { handled: 1, out: act_pay_etz123(ctx, db) } }
+    if id == RID_PAY_SICK_OVERVIEW() { return PayDispatch { handled: 1, out: act_pay_sick_overview(ctx, db) } }
+    if id == RID_PAY_PRIL9() { return PayDispatch { handled: 1, out: act_pay_pril9(ctx, db) } }
+    if id == RID_PAY_BENEFIT_ABS() { return PayDispatch { handled: 1, out: act_pay_benefit_absences(ctx, db) } }
+    if id == RID_PAY_PRIL10() { return PayDispatch { handled: 1, out: act_pay_pril10(ctx, db) } }
+    if id == RID_PAY_SHIFT_INDEX() { return PayDispatch { handled: 1, out: act_pay_shifts_index(ctx, db) } }
+    if id == RID_PAY_SHIFT_CREATE() { return PayDispatch { handled: 1, out: act_pay_shifts_create(ctx, db) } }
+    if id == RID_PAY_SHIFT_UPDATE() { return PayDispatch { handled: 1, out: act_pay_shifts_update(ctx, db) } }
+    if id == RID_PAY_SHIFT_DELETE() { return PayDispatch { handled: 1, out: act_pay_shifts_delete(ctx, db) } }
+    if id == RID_PAY_SCHED_GET() { return PayDispatch { handled: 1, out: act_pay_sched_get(ctx, db) } }
+    if id == RID_PAY_SCHED_SAVE() { return PayDispatch { handled: 1, out: act_pay_sched_save(ctx, db) } }
+    if id == RID_PAY_SCHED_COPY() { return PayDispatch { handled: 1, out: act_pay_sched_copy(ctx, db) } }
+    if id == RID_PAY_PC_INDEX() { return PayDispatch { handled: 1, out: act_pay_piece_cards_index(ctx, db) } }
+    if id == RID_PAY_PC_CREATE() { return PayDispatch { handled: 1, out: act_pay_piece_cards_create(ctx, db) } }
+    if id == RID_PAY_PC_SHOW() { return PayDispatch { handled: 1, out: act_pay_piece_card_show(ctx, db) } }
+    if id == RID_PAY_PC_UPDATE() { return PayDispatch { handled: 1, out: act_pay_piece_cards_update(ctx, db) } }
+    if id == RID_PAY_PC_DELETE() { return PayDispatch { handled: 1, out: act_pay_piece_cards_delete(ctx, db) } }
+    if id == RID_PAY_PC_STATUS() { return PayDispatch { handled: 1, out: act_pay_piece_card_status(ctx, db) } }
+    if id == RID_PAY_CIVIL_INDEX() { return PayDispatch { handled: 1, out: act_pay_civil_index(ctx, db) } }
+    if id == RID_PAY_CIVIL_CREATE() { return PayDispatch { handled: 1, out: act_pay_civil_create(ctx, db) } }
+    if id == RID_PAY_CIVIL_UPDATE() { return PayDispatch { handled: 1, out: act_pay_civil_update(ctx, db) } }
+    if id == RID_PAY_CIVIL_DELETE() { return PayDispatch { handled: 1, out: act_pay_civil_delete(ctx, db) } }
+    if id == RID_PAY_CIVIL_PAID() { return PayDispatch { handled: 1, out: act_pay_civil_paid(ctx, db) } }
+    if id == RID_PAY_DOC_CONTEXT() { return PayDispatch { handled: 1, out: act_pay_doc_context(ctx, db) } }
+    if id == RID_PAY_DOC_INDEX() { return PayDispatch { handled: 1, out: act_pay_documents_index(ctx, db) } }
+    if id == RID_PAY_DOC_CREATE() { return PayDispatch { handled: 1, out: act_pay_documents_create(ctx, db) } }
+    if id == RID_PAY_DOC_UPDATE() { return PayDispatch { handled: 1, out: act_pay_documents_update(ctx, db) } }
+    if id == RID_PAY_DOC_DELETE() { return PayDispatch { handled: 1, out: act_pay_documents_delete(ctx, db) } }
+    if id == RID_PAY_MASS_PREVIEW() { return PayDispatch { handled: 1, out: act_pay_mass_preview(ctx, db) } }
+    if id == RID_PAY_MASS_EXPORT() { return PayDispatch { handled: 1, out: act_pay_mass_export(ctx, db) } }
+    if id == RID_PAY_TIMESHEET() { return PayDispatch { handled: 1, out: act_pay_timesheet(ctx, db) } }
+    if id == RID_PAY_VACATIONS() { return PayDispatch { handled: 1, out: act_pay_vacations(ctx, db) } }
+    if id == RID_PAY_LEAVE_SCHEDULE() { return PayDispatch { handled: 1, out: act_pay_leave_schedule(ctx, db) } }
+    if id == RID_PAY_SELF_INSURED() { return PayDispatch { handled: 1, out: act_pay_self_insured(ctx, db) } }
+    if id == RID_PAY_ANNUAL() { return PayDispatch { handled: 1, out: act_pay_annual_reports(ctx, db) } }
+    return PayDispatch { handled: 0, out: fmr_out(fmr_json(200, "{}"), db) }
+}

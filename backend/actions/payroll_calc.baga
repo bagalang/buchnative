@@ -1,0 +1,515 @@
+// actions/payroll_calc.baga — ТРЗ изчислителна логика: МОД по КИД×НКПД (2026),
+// ТЗПБ по КИД, отсъствия (болнични работодател/НОИ), запори по чл. 446 ГПК,
+// постоянни пера и месечен резултат на служител.
+// Порт на Botyaga.Payroll.{Calc, AbsenceCalc, GarnishmentCalc, Mod, Tzpb}.
+
+import "payroll_util.baga"
+import "payroll_rates.baga"
+import "payroll_dates.baga"
+import "payroll_mod.baga"
+import "payroll_absgarn.baga"
+import "payroll_timecalc.baga"
+import "payroll_sort.baga"
+import "ormbaga/orm.baga"
+import "std/json/json.baga"
+import "std/str/str.baga"
+import "bagadecimal/src/decimal.baga"
+import "chronobaga/src/chrono.baga"
+
+// ── постоянни пера ────────────────────────────────────────────────────────
+
+fn pay_ids_json_has(text: str, id: i64) -> i64 {
+    if text == "" {
+        return 0
+    }
+    let d = json_parse(text)
+    let r = json_root(d)
+    if json_tag(d, r) != 5 {
+        return 0
+    }
+    let n = json_count(d, r)
+    let mut i: i64 = 0
+    while i < n {
+        let el = json_at(d, r, i)
+        if json_tag(d, el) == 3 || json_tag(d, el) == 4 {
+            if parse_int(json_str(d, el)) == id {
+                return 1
+            }
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+struct PayItemTotals {
+    bonus: Decimal,
+    deduction: Decimal
+}
+
+fn pay_items_totals(piq: OrmQuery, emp_id: i64, salary: Decimal, worked: i64) -> PayItemTotals {
+    let mut b = dec_zero()
+    let mut d = dec_zero()
+    let mut i: i64 = 0
+    while i < orm_nrows(piq) {
+        if orm_cell_by_i64(piq, i, "is_active") == 1 && pay_ids_json_has(orm_cell_by(piq, i, "employee_ids"), emp_id) == 1 {
+            let amount = pay_dec(orm_cell_by(piq, i, "amount"))
+            let ct = orm_cell_by(piq, i, "calc_type")
+            let mut val = pay_r2(amount)
+            if ct == "percent_base" {
+                val = pay_r2(pay_ddiv(pay_dmul(salary, amount), pay_hundred()))
+            }
+            if ct == "per_day" {
+                val = pay_r2(pay_dmul(amount, pay_di(worked)))
+            }
+            if orm_cell_by(piq, i, "kind") == "deduction" {
+                d = pay_dadd(d, val)
+            } else {
+                b = pay_dadd(b, val)
+            }
+        }
+        i = i + 1
+    }
+    return PayItemTotals { bonus: b, deduction: d }
+}
+
+struct PayAdjSum {
+    bonus: Decimal,
+    deduction: Decimal
+}
+
+fn pay_adjust_sum(adjq: OrmQuery, emp_id: i64, year: i64, month: i64) -> PayAdjSum {
+    let mut b = dec_zero()
+    let mut d = dec_zero()
+    let mut i: i64 = 0
+    while i < orm_nrows(adjq) {
+        if orm_cell_by_i64(adjq, i, "employee_id") == emp_id && orm_cell_by_i64(adjq, i, "year") == year && orm_cell_by_i64(adjq, i, "month") == month {
+            let amt = pay_dec(orm_cell_by(adjq, i, "amount"))
+            if orm_cell_by(adjq, i, "kind") == "deduction" {
+                d = pay_dadd(d, amt)
+            } else {
+                b = pay_dadd(b, amt)
+            }
+        }
+        i = i + 1
+    }
+    return PayAdjSum { bonus: b, deduction: d }
+}
+
+// ── дати/стаж ─────────────────────────────────────────────────────────────
+
+fn pay_service_years_at(service_years: str, service_date: str, month_start: str) -> Decimal {
+    let base = pay_dec(service_years)
+    let sd = dt_parse_iso(service_date)
+    let ms = dt_parse_iso(month_start)
+    let mut out = base
+    if sd.ok == 1 && ms.ok == 1 {
+        let months = (ms.value.year - sd.value.year) * 12 + (ms.value.month - sd.value.month)
+        out = pay_dadd(base, pay_ddiv(pay_di(months), pay_di(12)))
+    }
+    if dec_is_negative(out) == 1 {
+        out = dec_zero()
+    }
+    return out
+}
+
+fn pay_sick_amount(daily: Decimal, pct: str, days: i64) -> Decimal {
+    let mut v = pay_ddiv(pay_dmul(daily, pay_dec(pct)), pay_hundred())
+    v = pay_dmul(v, pay_di(days))
+    return pay_r2(v)
+}
+
+fn pay_emp_cat(emp_q: OrmQuery, row: i64) -> str {
+    return orm_cell_by(emp_q, row, "insurance_category")
+}
+
+fn pay_cfg_tzpb_for(cat: str, cfg_tzpb: str, cfg_kid: str, date: str) -> str {
+    if cat == "self_insured" {
+        return "0"
+    }
+    if cfg_tzpb != "" {
+        return cfg_tzpb
+    }
+    let r = pay_tzpb_rate(cfg_kid, cat, date)
+    if r != "" {
+        return r
+    }
+    return "0.5"
+}
+
+// МОД-таван: справочник КИД×НКПД + МРЗ, пропорционално; ръчният е доп. под.
+fn pay_mod_floor(emp_q: OrmQuery, emp_row: i64, pos_q: OrmQuery, pos_row: i64, has_pos: i64, cfg_kid: str, cfg_mod_exempt: str, cfg_mod_half: str, work_days: i64, month_start: str, month_end: str, wdmap: Map<str, i64>) -> Decimal {
+    let mut manual = dec_zero()
+    if has_pos == 1 {
+        manual = pay_dec(orm_cell_by(pos_q, pos_row, "mod_amount"))
+    }
+    if cfg_mod_exempt == "1" {
+        return manual
+    }
+    let mw = pay_thresholds_mw(month_start)
+    let mut refval = pay_dec(pay_mod_for(cfg_kid, orm_cell_by(emp_q, emp_row, "nkpd_code"), month_start))
+    if cfg_mod_half == "1" {
+        refval = pay_ddiv(refval, pay_di(2))
+    }
+    let mut base = refval
+    let mwd = pay_dec(mw)
+    if dec_gt(mwd, base) == 1 {
+        base = mwd
+    }
+    // factor: часове/ден ÷ законоустановени, × месечен фактор
+    let mut legal = pay_dec("8")
+    if has_pos == 1 {
+        let lh = pay_dec(orm_cell_by(pos_q, pos_row, "legal_work_hours"))
+        if dec_gt(lh, dec_zero()) == 1 {
+            legal = lh
+        }
+    }
+    let agreed = pay_dec(orm_cell_by(emp_q, emp_row, "work_hours_day"))
+    let mut fh = dec_one()
+    if dec_gt(legal, dec_zero()) == 1 && dec_gt(agreed, dec_zero()) == 1 {
+        fh = dec_min(pay_ddiv(agreed, legal), dec_one())
+    }
+    let hire = orm_cell_by(emp_q, emp_row, "hire_date")
+    let dismiss = orm_cell_by(emp_q, emp_row, "dismissal_date")
+    let mut from = month_start
+    if hire != "" && kv_strcmp(hire, month_start) > 0 {
+        from = hire
+    }
+    let mut to = month_end
+    if dismiss != "" && kv_strcmp(dismiss, month_end) < 0 {
+        to = dismiss
+    }
+    let mut mf = dec_one()
+    if !(from == month_start && to == month_end) && work_days > 0 {
+        let days = pay_wd_range(wdmap, from, to)
+        mf = dec_min(pay_ddiv(pay_di(days), pay_di(work_days)), dec_one())
+    }
+    let factor = pay_dmul(fh, mf)
+    let prorated = pay_dmul(base, factor)
+    if dec_gt(manual, prorated) == 1 {
+        return manual
+    }
+    return prorated
+}
+
+// ── резултат за служител ──────────────────────────────────────────────────
+
+struct PayCalcCtx {
+    db: OrmDb,
+    company_id: i64,
+    cfg_min_wage: str,
+    cfg_kid: str,
+    cfg_mod_exempt: str,
+    cfg_mod_half: str,
+    cfg_tzpb: str,
+    work_days: i64,
+    month_start: str,
+    month_end: str,
+    abs_q: OrmQuery,
+    adj_q: OrmQuery,
+    pi_q: OrmQuery,
+    gq: OrmQuery,
+    pos_q: OrmQuery,
+    wdmap: Map<str, i64>,
+    shifts_q: OrmQuery,
+    sched_map: Map<str, str>,
+    piece_totals: Map<i64, str>,
+    cap: i64,
+    year: i64,
+    month: i64
+}
+
+struct PayEmpResult {
+    base_salary: str,
+    work_days: i64,
+    worked_days: str,
+    base_pay: str,
+    seniority_pay: str,
+    gross_pay: str,
+    insurance_base: str,
+    employee_insurance: str,
+    employer_insurance: str,
+    tax_base: str,
+    income_tax: str,
+    other_deductions: str,
+    net_pay: str,
+    employer_cost: str,
+    rate_birth_group: str,
+    rate_valid_from: str,
+    rate_employee_doo_pct: str,
+    rate_employee_dzpo_pct: str,
+    rate_employee_zov_pct: str,
+    rate_employer_doo_pct: str,
+    rate_employer_dzpo_pct: str,
+    rate_employer_zov_pct: str,
+    rate_employer_tzpb_pct: str,
+    rate_tax_pct: str,
+    rate_min_wage: str,
+    rate_max_insurance_income: str,
+    paid_leave_days: i64,
+    unpaid_days: i64,
+    sick_days: i64,
+    sick_employer_days: i64,
+    sick_nssi_days: i64,
+    leave_pay: str,
+    sick_pay: str,
+    sick_nssi_pay: str,
+    bonus: str,
+    garnishment: str,
+    garnishment_detail: str,
+    pay_type: str,
+    night_pay: str,
+    overtime_pay: str,
+    scheduled_hours: str,
+    worked_hours: str,
+    night_hours: str,
+    overtime_hours: str
+}
+
+fn pay_employee_result(cc: PayCalcCtx, emp_q: OrmQuery, emp_row: i64, term_q: OrmQuery, term_row: i64, has_term: i64, rates: PayRates, pos_row: i64) -> PayEmpResult {
+    // ефективен договор/анекс — term или служителя
+    let mut salary = pay_dec(orm_cell_by(emp_q, emp_row, "base_salary"))
+    let mut allowance = pay_dec(orm_cell_by(emp_q, emp_row, "tax_allowance"))
+    let mut deductions = pay_dec(orm_cell_by(emp_q, emp_row, "other_deductions"))
+    let mut service_years = orm_cell_by(emp_q, emp_row, "service_years")
+    let mut service_date = orm_cell_by(emp_q, emp_row, "service_date")
+    let mut seniority_rate = orm_cell_by(emp_q, emp_row, "seniority_rate")
+    if has_term == 1 {
+        salary = pay_dec(orm_cell_by(term_q, term_row, "base_salary"))
+        allowance = pay_dec(orm_cell_by(term_q, term_row, "tax_allowance"))
+        deductions = pay_dec(orm_cell_by(term_q, term_row, "other_deductions"))
+        service_years = orm_cell_by(term_q, term_row, "service_years")
+        service_date = orm_cell_by(term_q, term_row, "service_date")
+        seniority_rate = orm_cell_by(term_q, term_row, "seniority_rate")
+    }
+    let emp_id = orm_cell_by_i64(emp_q, emp_row, "id")
+    let cap = pay_sick_cap(rates)
+    let days = pay_abs_month_days(cc.abs_q, emp_id, cc.month_start, cc.month_end, cap, cc.wdmap)
+    let total_absence = days.paid + days.unpaid + days.sick_empl + days.sick_nssi
+    let mut daily = dec_zero()
+    if cc.work_days > 0 {
+        daily = pay_ddiv(salary, pay_di(cc.work_days))
+    }
+    let mut worked = cc.work_days - total_absence
+    if worked < 0 {
+        worked = 0
+    }
+    let mut base_pay = pay_r2(pay_dmul(daily, pay_di(worked)))
+    let mut night_pay = dec_zero()
+    let mut overtime_pay = dec_zero()
+    let mut h_sched = dec_zero()
+    let mut h_worked = dec_zero()
+    let mut h_night = dec_zero()
+    let mut h_overtime = dec_zero()
+    let mut ptype = orm_cell_by(emp_q, emp_row, "pay_type")
+    if ptype == "" {
+        ptype = "time"
+    }
+    // законоустановени часове/ден за нормата
+    let mut legal = pay_dec(orm_cell_by(emp_q, emp_row, "work_hours_day"))
+    if pos_row >= 0 {
+        let lh = pay_dec(orm_cell_by(cc.pos_q, pos_row, "legal_work_hours"))
+        if dec_gt(lh, dec_zero()) == 1 {
+            legal = lh
+        }
+    }
+    if ptype == "piece" {
+        let mut ov = dec_zero()
+        if map_has(cc.piece_totals, emp_id) == 1 {
+            ov = pay_dec(map_get(cc.piece_totals, emp_id))
+        }
+        base_pay = pay_r2(ov)
+    } else {
+        let pinfo = pay_sirv_period_info(cc.year, cc.month, orm_cell_by_i64(emp_q, emp_row, "sirv_months"), orm_cell_by(emp_q, emp_row, "sirv_start"))
+        if pinfo.active == 1 {
+            let norm_m = pay_norm_hours(cc.wdmap, cc.year, cc.month, legal)
+            let mut hourly = dec_zero()
+            if dec_gt(norm_m, dec_zero()) == 1 {
+                hourly = pay_ddiv(salary, norm_m)
+            }
+            let ds = pay_sched_day_shifts(cc.sched_map, emp_id, cc.year, cc.month)
+            let mut mh = PayMonthHours { scheduled: dec_zero(), night_scheduled: dec_zero(), worked: dec_zero(), night_worked: dec_zero() }
+            if pay_days_any_pos(ds) == 1 {
+                mh = pay_time_month_hours(ds, cc.shifts_q, cc.abs_q, emp_id, cc.year, cc.month, cc.month_start, cc.month_end)
+            } else {
+                let ad = pay_abs_month_days(cc.abs_q, emp_id, cc.month_start, cc.month_end, 2, cc.wdmap)
+                let ded = pay_dmul(pay_di(ad.paid + ad.unpaid + ad.sick_empl + ad.sick_nssi), pay_dec(orm_cell_by(emp_q, emp_row, "work_hours_day")))
+                let mut wk = pay_dsub(norm_m, ded)
+                if dec_is_negative(wk) == 1 {
+                    wk = dec_zero()
+                }
+                mh = PayMonthHours { scheduled: norm_m, night_scheduled: dec_zero(), worked: wk, night_worked: dec_zero() }
+            }
+            night_pay = pay_r2(pay_ddiv(pay_dmul(pay_dmul(mh.night_worked, hourly), pay_dec("25")), pay_hundred()))
+            let mut ot = dec_zero()
+            if pinfo.settlement == 1 {
+                let mut wsum = dec_zero()
+                let mut nsum = dec_zero()
+                let mut pi: i64 = 0
+                while pi < vec_len(pinfo.months) {
+                    let ym = vec_get(pinfo.months, pi)
+                    let py = ym / 12
+                    let pm = ym % 12 + 1
+                    let pms = pay_month_start(py, pm)
+                    let pme = pay_month_end(py, pm)
+                    let pds = pay_sched_day_shifts(cc.sched_map, emp_id, py, pm)
+                    let mut pmh = PayMonthHours { scheduled: dec_zero(), night_scheduled: dec_zero(), worked: dec_zero(), night_worked: dec_zero() }
+                    if pay_days_any_pos(pds) == 1 {
+                        pmh = pay_time_month_hours(pds, cc.shifts_q, cc.abs_q, emp_id, py, pm, pms, pme)
+                    } else {
+                        let ad = pay_abs_month_days(cc.abs_q, emp_id, pms, pme, 2, cc.wdmap)
+                        let pnorm = pay_norm_hours(cc.wdmap, py, pm, legal)
+                        let ded = pay_dmul(pay_di(ad.paid + ad.unpaid + ad.sick_empl + ad.sick_nssi), pay_dec(orm_cell_by(emp_q, emp_row, "work_hours_day")))
+                        let mut wk = pay_dsub(pnorm, ded)
+                        if dec_is_negative(wk) == 1 {
+                            wk = dec_zero()
+                        }
+                        pmh = PayMonthHours { scheduled: pnorm, night_scheduled: dec_zero(), worked: wk, night_worked: dec_zero() }
+                    }
+                    wsum = pay_dadd(wsum, pmh.worked)
+                    nsum = pay_dadd(nsum, pay_norm_hours(cc.wdmap, py, pm, legal))
+                    pi = pi + 1
+                }
+                ot = pay_dsub(wsum, nsum)
+                if dec_is_negative(ot) == 1 {
+                    ot = dec_zero()
+                }
+            }
+            overtime_pay = pay_r2(pay_ddiv(pay_dmul(pay_dmul(ot, hourly), pay_dec("50")), pay_hundred()))
+            base_pay = pay_r2(pay_dmul(hourly, mh.worked))
+            h_sched = mh.scheduled
+            h_worked = mh.worked
+            h_night = mh.night_worked
+            h_overtime = ot
+        }
+    }
+    let service_at = pay_service_years_at(service_years, service_date, cc.month_start)
+    let mut seniority_pct = dec_zero()
+    if dec_ge(service_at, dec_one()) == 1 {
+        seniority_pct = pay_dmul(service_at, pay_dec(seniority_rate))
+    }
+    let seniority_pay = pay_r2(pay_ddiv(pay_dmul(base_pay, seniority_pct), pay_hundred()))
+    let leave_pay = pay_r2(pay_dmul(daily, pay_di(days.paid)))
+    let sick_pay = pay_sick_amount(daily, rates.sick_pay_pct, days.sick_empl)
+    let sick_nssi_pay = pay_sick_amount(daily, rates.sick_nssi_pct, days.sick_nssi)
+    let pit = pay_items_totals(cc.pi_q, emp_id, salary, worked)
+    let adj = pay_adjust_sum(cc.adj_q, emp_id, cc.year, cc.month)
+    let bonus = pay_dadd(adj.bonus, pit.bonus)
+    let adj_deductions = pay_dadd(adj.deduction, pit.deduction)
+    let mut gross_raw = pay_dadd(base_pay, leave_pay)
+    gross_raw = pay_dadd(gross_raw, sick_pay)
+    gross_raw = pay_dadd(gross_raw, bonus)
+    gross_raw = pay_dadd(gross_raw, seniority_pay)
+    gross_raw = pay_dadd(gross_raw, night_pay)
+    gross_raw = pay_dadd(gross_raw, overtime_pay)
+    if dec_is_negative(gross_raw) == 1 {
+        gross_raw = dec_zero()
+    }
+    let gross = pay_r2(gross_raw)
+    // МОД под
+    let mut pos_row2 = pos_row
+    let mut has_pos: i64 = 0
+    if pos_row >= 0 {
+        has_pos = 1
+    } else {
+        pos_row2 = 0
+    }
+    let mod_floor = pay_mod_floor(emp_q, emp_row, cc.pos_q, pos_row2, has_pos, cc.cfg_kid, cc.cfg_mod_exempt, cc.cfg_mod_half, cc.work_days, cc.month_start, cc.month_end, cc.wdmap)
+    let max_ins = pay_dec(rates.max_insurance_income)
+    let mut ins_base = dec_zero()
+    if dec_gt(max_ins, dec_zero()) == 1 {
+        let mut lo = mod_floor
+        if dec_gt(lo, max_ins) == 1 {
+            lo = max_ins
+        }
+        let mut hi = gross
+        if dec_gt(hi, max_ins) == 1 {
+            hi = max_ins
+        }
+        ins_base = hi
+        if dec_gt(lo, ins_base) == 1 {
+            ins_base = lo
+        }
+    } else {
+        ins_base = gross
+        if dec_gt(mod_floor, ins_base) == 1 {
+            ins_base = mod_floor
+        }
+    }
+    let emp_pct = pay_dadd(pay_dec(rates.employee_doo_pct), pay_dec(rates.employee_zov_pct))
+    let emp_ins = pay_r2(pay_ddiv(pay_dmul(ins_base, emp_pct), pay_hundred()))
+    let tzpb = pay_cfg_tzpb_for(orm_cell_by(emp_q, emp_row, "insurance_category"), cc.cfg_tzpb, cc.cfg_kid, cc.month_start)
+    let mut empl_pct = pay_dadd(pay_dec(rates.employer_doo_pct), pay_dec(rates.employer_zov_pct))
+    empl_pct = pay_dadd(empl_pct, pay_dec(tzpb))
+    let empl_ins = pay_r2(pay_ddiv(pay_dmul(ins_base, empl_pct), pay_hundred()))
+    let mut tax_base_raw = pay_dsub(pay_dsub(gross, emp_ins), allowance)
+    if dec_is_negative(tax_base_raw) == 1 {
+        tax_base_raw = dec_zero()
+    }
+    let tax_base = pay_r2(tax_base_raw)
+    let income_tax = pay_r2(pay_ddiv(pay_dmul(tax_base, pay_dec(rates.tax_pct)), pay_hundred()))
+    let total_deduct = pay_r2(pay_dadd(deductions, adj_deductions))
+    let mut nbg = pay_dsub(gross, emp_ins)
+    nbg = pay_dsub(nbg, income_tax)
+    nbg = pay_dsub(nbg, total_deduct)
+    if dec_is_negative(nbg) == 1 {
+        nbg = dec_zero()
+    }
+    let net_before_garnish = pay_r2(nbg)
+    let mut min_wage = pay_dec(rates.min_wage)
+    if dec_le(min_wage, dec_zero()) == 1 {
+        min_wage = pay_dec(cc.cfg_min_wage)
+    }
+    let gr = pay_garn_compute(net_before_garnish, min_wage, cc.gq, emp_id, cc.month_start, cc.month_end)
+    let mut net_raw = pay_dsub(net_before_garnish, pay_dec(gr.total))
+    if dec_is_negative(net_raw) == 1 {
+        net_raw = dec_zero()
+    }
+    let net = pay_r2(net_raw)
+    let cost = pay_r2(pay_dadd(gross, empl_ins))
+    return PayEmpResult {
+        base_salary: pay_money(salary),
+        work_days: cc.work_days,
+        worked_days: int_to_str(worked),
+        base_pay: pay_money(base_pay),
+        seniority_pay: pay_money(seniority_pay),
+        gross_pay: pay_money(gross),
+        insurance_base: pay_money(ins_base),
+        employee_insurance: pay_money(emp_ins),
+        employer_insurance: pay_money(empl_ins),
+        tax_base: pay_money(tax_base),
+        income_tax: pay_money(income_tax),
+        other_deductions: pay_money(total_deduct),
+        net_pay: pay_money(net),
+        employer_cost: pay_money(cost),
+        rate_birth_group: rates.birth_group,
+        rate_valid_from: rates.valid_from,
+        rate_employee_doo_pct: rates.employee_doo_pct,
+        rate_employee_dzpo_pct: rates.employee_dzpo_pct,
+        rate_employee_zov_pct: rates.employee_zov_pct,
+        rate_employer_doo_pct: rates.employer_doo_pct,
+        rate_employer_dzpo_pct: rates.employer_dzpo_pct,
+        rate_employer_zov_pct: rates.employer_zov_pct,
+        rate_employer_tzpb_pct: tzpb,
+        rate_tax_pct: rates.tax_pct,
+        rate_min_wage: rates.min_wage,
+        rate_max_insurance_income: rates.max_insurance_income,
+        paid_leave_days: days.paid,
+        unpaid_days: days.unpaid,
+        sick_days: days.sick_empl + days.sick_nssi,
+        sick_employer_days: days.sick_empl,
+        sick_nssi_days: days.sick_nssi,
+        leave_pay: pay_money(leave_pay),
+        sick_pay: pay_money(sick_pay),
+        sick_nssi_pay: pay_money(sick_nssi_pay),
+        bonus: pay_money(bonus),
+        garnishment: gr.total,
+        garnishment_detail: gr.detail_json,
+        pay_type: ptype,
+        night_pay: pay_money(night_pay),
+        overtime_pay: pay_money(overtime_pay),
+        scheduled_hours: pay_qty(h_sched),
+        worked_hours: pay_qty(h_worked),
+        night_hours: pay_qty(h_night),
+        overtime_hours: pay_qty(h_overtime)
+    }
+}

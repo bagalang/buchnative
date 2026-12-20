@@ -1,0 +1,194 @@
+// models/payroll_extra.baga — ТРЗ допълнения: смени, месечни графици,
+// сделни карти + редове, граждански договори, документи по шаблони.
+// Порт на Botyaga.Payroll.{Shift,Schedule,PieceCard,PieceLine,CivilContract,EmployeeDocument}.
+
+import "ormbaga/orm.baga"
+import "fmrbaga/jsonx.baga"
+import "kvtime.baga"
+import "payroll_core.baga"
+import "std/json/json.baga"
+import "std/str/str.baga"
+
+fn pay_shifts_table() -> str { return "payroll_shifts" }
+fn pay_sched_table() -> str { return "payroll_schedules" }
+fn pay_pcards_table() -> str { return "payroll_piece_cards" }
+fn pay_plines_table() -> str { return "payroll_piece_lines" }
+fn pay_civil_table() -> str { return "payroll_civil_contracts" }
+fn pay_docs_table() -> str { return "payroll_employee_documents" }
+
+fn pay_shift_ints() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "id")
+    vec_push(v, "company_id")
+    vec_push(v, "break_minutes")
+    return v
+}
+
+fn pay_sched_ints() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "id")
+    vec_push(v, "company_id")
+    vec_push(v, "employee_id")
+    vec_push(v, "year")
+    vec_push(v, "month")
+    return v
+}
+
+fn pay_sched_raws() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "day_shifts")
+    return v
+}
+
+fn pay_pcard_ints() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "id")
+    vec_push(v, "company_id")
+    vec_push(v, "employee_id")
+    vec_push(v, "year")
+    vec_push(v, "month")
+    return v
+}
+
+fn pay_pline_ints() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "id")
+    vec_push(v, "card_id")
+    return v
+}
+
+fn pay_civil_ints() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "id")
+    vec_push(v, "company_id")
+    vec_push(v, "is_paid")
+    return v
+}
+
+fn pay_doc_ints() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "id")
+    vec_push(v, "company_id")
+    vec_push(v, "employee_id")
+    return v
+}
+
+fn pay_shift_json(q: OrmQuery, row: i64) -> JObj {
+    return pay_row_base(q, row, pay_shift_ints(), vec_new())
+}
+
+fn pay_sched_json(q: OrmQuery, row: i64) -> JObj {
+    return pay_row_base(q, row, pay_sched_ints(), pay_sched_raws())
+}
+
+fn pay_pcard_json(q: OrmQuery, row: i64) -> JObj {
+    return pay_row_base(q, row, pay_pcard_ints(), vec_new())
+}
+
+fn pay_pline_json(q: OrmQuery, row: i64) -> JObj {
+    return pay_row_base(q, row, pay_pline_ints(), vec_new())
+}
+
+fn pay_civil_json(q: OrmQuery, row: i64) -> JObj {
+    return pay_row_base(q, row, pay_civil_ints(), vec_new())
+}
+
+fn pay_doc_raws() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "data_json")
+    return v
+}
+
+fn pay_doc_json(q: OrmQuery, row: i64) -> JObj {
+    return pay_row_base(q, row, pay_doc_ints(), pay_doc_raws())
+}
+
+fn pay_shifts_by_company(db: OrmDb, company_id: i64) -> OrmQuery !IO !Net {
+    return kv_where_star(db, pay_shifts_table(), "company_id", int_to_str(company_id))?
+}
+
+fn pay_sched_by_company(db: OrmDb, company_id: i64) -> OrmQuery !IO !Net {
+    return kv_where_star(db, pay_sched_table(), "company_id", int_to_str(company_id))?
+}
+
+fn pay_sched_find(db: OrmDb, company_id: i64, employee_id: i64, year: i64, month: i64) -> OrmQuery !IO !Net {
+    let a = kv_ix_ids(db, pay_sched_table(), "company_id", int_to_str(company_id))?
+    let b = kv_ix_ids(db, pay_sched_table(), "employee_id", int_to_str(employee_id))?
+    let c = kv_ix_ids(db, pay_sched_table(), "year", int_to_str(year))?
+    let d = kv_ix_ids(db, pay_sched_table(), "month", int_to_str(month))?
+    let both: Vec<str> = vec_new()
+    let mut i: i64 = 0
+    while i < vec_len(a) {
+        if kv_ids_has(b, vec_get(a, i)) == 1 && kv_ids_has(c, vec_get(a, i)) == 1 && kv_ids_has(d, vec_get(a, i)) == 1 {
+            vec_push(both, vec_get(a, i))
+        }
+        i = i + 1
+    }
+    return kv_rows_star(db, pay_sched_table(), both)?
+}
+
+fn pay_pcards_by_company(db: OrmDb, company_id: i64) -> OrmQuery !IO !Net {
+    return kv_where_star(db, pay_pcards_table(), "company_id", int_to_str(company_id))?
+}
+
+fn pay_pcard_find_unique(db: OrmDb, company_id: i64, employee_id: i64, year: i64, month: i64) -> OrmQuery !IO !Net {
+    let a = kv_ix_ids(db, pay_pcards_table(), "company_id", int_to_str(company_id))?
+    let b = kv_ix_ids(db, pay_pcards_table(), "employee_id", int_to_str(employee_id))?
+    let c = kv_ix_ids(db, pay_pcards_table(), "year", int_to_str(year))?
+    let d = kv_ix_ids(db, pay_pcards_table(), "month", int_to_str(month))?
+    let both: Vec<str> = vec_new()
+    let mut i: i64 = 0
+    while i < vec_len(a) {
+        if kv_ids_has(b, vec_get(a, i)) == 1 && kv_ids_has(c, vec_get(a, i)) == 1 && kv_ids_has(d, vec_get(a, i)) == 1 {
+            vec_push(both, vec_get(a, i))
+        }
+        i = i + 1
+    }
+    return kv_rows_star(db, pay_pcards_table(), both)?
+}
+
+fn pay_plines_by_card(db: OrmDb, card_id: i64) -> OrmQuery !IO !Net {
+    return kv_where_order(db, pay_plines_table(), "card_id", int_to_str(card_id), "id", pay_pline_ints())?
+}
+
+fn pay_civil_by_company(db: OrmDb, company_id: i64) -> OrmQuery !IO !Net {
+    return kv_where_star(db, pay_civil_table(), "company_id", int_to_str(company_id))?
+}
+
+fn pay_docs_by_employee(db: OrmDb, company_id: i64, employee_id: i64) -> OrmQuery !IO !Net {
+    return kv_where2_star(db, pay_docs_table(), "company_id", int_to_str(company_id), "employee_id", int_to_str(employee_id))?
+}
+
+// — числов списък от JSON масив (day_shifts / employee_ids) —
+fn pay_json_i64_list(text: str) -> Vec<i64> {
+    let out: Vec<i64> = vec_new()
+    if str_trim(text) == "" {
+        return out
+    }
+    let d = json_parse(text)
+    let r = json_root(d)
+    if json_tag(d, r) != 5 {
+        return out
+    }
+    let n = json_count(d, r)
+    let mut i: i64 = 0
+    while i < n {
+        let el = json_at(d, r, i)
+        let t = json_tag(d, el)
+        if t == 3 || t == 4 {
+            vec_push(out, parse_int(json_str(d, el)))
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn pay_i64_list_json(items: Vec<i64>) -> str {
+    let mut arr = jarr_new()
+    let mut i: i64 = 0
+    while i < vec_len(items) {
+        arr = jarr_i64(arr, vec_get(items, i))
+        i = i + 1
+    }
+    return jarr_encode(arr)
+}
