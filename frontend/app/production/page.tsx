@@ -4,14 +4,23 @@
 // и заприходява готова продукция през склада (WAC/FIFO/LIFO) + запис 611.
 
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
-import { api, ListResponse } from "../../lib/api";
+import { ProductionCardsTab } from "../../components/ProductionCardsTab";
+import { ProductionKitsTab } from "../../components/ProductionKitsTab";
+import { DocExtras } from "../../components/DocExtras";
+import { api, fetchAll } from "../../lib/api";
 import { formatBgDate, todayIso } from "../../lib/dates";
 import { fetchCompanyLocations, CompanyLocation } from "../../lib/locations";
 import { useI18n } from "../../components/I18nProvider";
 import { RequireAuth } from "../../components/RequireAuth";
 import { IconButton } from "../../components/IconButton";
+import { Pagination } from "../../components/Pagination";
+import { unitSymbol } from "../../lib/units";
 
-type Tab = "recipes" | "orders";
+import { newestFirst } from "../../lib/sort";
+
+const PAGE_SIZE = 20;
+
+type Tab = "recipes" | "orders" | "cards" | "kits";
 
 interface Product {
   id: number;
@@ -45,6 +54,7 @@ interface OrderLine {
   product_id: number;
   product_name: string;
   quantity: string;
+  norm_quantity?: string;
   unit: string;
   unit_cost: string;
   amount: string;
@@ -61,6 +71,7 @@ interface Order {
   status: string;
   notes: string;
   material_cost: string;
+  recipe_snapshot?: { output_qty: string; lines: { product_id: number; quantity: string; wastage: string }[] } | null;
   lines?: OrderLine[];
 }
 
@@ -89,6 +100,9 @@ function ProductionInner() {
   const [editing, setEditing] = useState<Recipe | null>(null);
   const [detail, setDetail] = useState<Order | null>(null);
   const [saving, setSaving] = useState(false);
+  const [q, setQ] = useState("");
+  const [recipeOffset, setRecipeOffset] = useState(0);
+  const [orderOffset, setOrderOffset] = useState(0);
   const [rform, setRform] = useState({
     code: "",
     name: "",
@@ -111,14 +125,14 @@ function ProductionInner() {
     setError("");
     try {
       const [r, o, p, loc] = await Promise.all([
-        api.get<ListResponse<Recipe>>("/v1/recipes"),
-        api.get<ListResponse<Order>>("/v1/production-orders"),
-        api.get<ListResponse<Product>>("/v1/products"),
+        fetchAll<Recipe>("/v1/recipes"),
+        fetchAll<Order>("/v1/production-orders"),
+        fetchAll<Product>("/v1/products"),
         fetchCompanyLocations(),
       ]);
-      setRecipes(r.items ?? []);
-      setOrders(o.items ?? []);
-      setProducts(p.items ?? []);
+      setRecipes(r);
+      setOrders(o);
+      setProducts(p);
       setLocations(loc);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -253,7 +267,49 @@ function ProductionInner() {
     }
   };
 
+  const copyOrder = async (id: number) => {
+    try {
+      const o = await api.post<Order>(`/v1/production-orders/${id}/copy`, {});
+      await load();
+      setDetail(o);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const locName = (id: number) => locations.find((l) => l.id === id)?.name ?? String(id);
+
+  const filteredRecipes = useMemo(() => {
+    const s = q.trim().toLowerCase();
+    const base = newestFirst(recipes);
+    if (!s) return base;
+    return base.filter((r) =>
+      `${r.code} ${r.name} ${pname(products, r.output_product_id)}`
+        .toLowerCase()
+        .includes(s)
+    );
+  }, [recipes, q, products]);
+
+  const filteredOrders = useMemo(() => {
+    const s = q.trim().toLowerCase();
+    const base = newestFirst(orders, (o) => o.order_date);
+    if (!s) return base;
+    return base.filter((o) =>
+      `${o.number} ${o.order_date} ${pname(products, o.output_product_id)} ${o.status}`
+        .toLowerCase()
+        .includes(s)
+    );
+  }, [orders, q, products]);
+
+  const rPageCount = Math.max(1, Math.ceil(filteredRecipes.length / PAGE_SIZE));
+  const rPage = Math.min(Math.floor(recipeOffset / PAGE_SIZE), rPageCount - 1);
+  const rStart = rPage * PAGE_SIZE;
+  const pagedRecipes = filteredRecipes.slice(rStart, rStart + PAGE_SIZE);
+
+  const oPageCount = Math.max(1, Math.ceil(filteredOrders.length / PAGE_SIZE));
+  const oPage = Math.min(Math.floor(orderOffset / PAGE_SIZE), oPageCount - 1);
+  const oStart = oPage * PAGE_SIZE;
+  const pagedOrders = filteredOrders.slice(oStart, oStart + PAGE_SIZE);
 
   if (detail) {
     return (
@@ -264,6 +320,7 @@ function ProductionInner() {
           </h1>
           <div className="icon-actions">
             <button className="btn" onClick={() => setDetail(null)}>{t("common.back")}</button>
+            <button className="btn" onClick={() => void copyOrder(detail.id)}>{t("mfg.copy")}</button>
             {detail.status === "draft" && (
               <>
                 <button className="btn btn-primary" disabled={saving} onClick={() => void confirmOrder(detail.id)}>
@@ -290,6 +347,7 @@ function ProductionInner() {
             </p>
           )}
         </div>
+        <DocExtras docType="production_order" docId={detail.id} pdfPath={`/v1/production-orders/${detail.id}/pdf`} />
         <div className="card">
           <div className="content table-wrap">
             <table className="table">
@@ -297,6 +355,7 @@ function ProductionInner() {
                 <tr>
                   <th>{t("mfg.material")}</th>
                   <th className="num">{t("mfg.qty")}</th>
+                  <th className="num">{t("mfg.norm")}</th>
                   <th>{t("mfg.unit")}</th>
                   <th className="num">{t("mfg.unit_cost")}</th>
                   <th className="num">{t("mfg.amount")}</th>
@@ -307,7 +366,8 @@ function ProductionInner() {
                   <tr key={l.id}>
                     <td>{l.product_name || pname(products, l.product_id)}</td>
                     <td className="num">{money(l.quantity)}</td>
-                    <td>{l.unit}</td>
+                    <td className="num">{money(l.norm_quantity)}</td>
+                    <td>{unitSymbol(l.unit)}</td>
                     <td className="num">{money(l.unit_cost)}</td>
                     <td className="num">{money(l.amount)}</td>
                   </tr>
@@ -335,17 +395,29 @@ function ProductionInner() {
         <button type="button" className={`tab${tab === "orders" ? " tab-active" : ""}`} onClick={() => setTab("orders")}>
           {t("mfg.tab.orders")}
         </button>
+        <button type="button" className={`tab${tab === "cards" ? " tab-active" : ""}`} onClick={() => setTab("cards")}>{t("pc.tab")}</button>
+        <button type="button" className={`tab${tab === "kits" ? " tab-active" : ""}`} onClick={() => setTab("kits")}>{t("kit.tab")}</button>
         <button type="button" className={`tab${tab === "recipes" ? " tab-active" : ""}`} onClick={() => setTab("recipes")}>
           {t("mfg.tab.recipes")}
         </button>
       </div>
       {error && <div className="error-text">{error}</div>}
+      <div className="card" style={{ marginBottom: 12 }}>
+        <input
+          className="input"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder={t("common.search")}
+        />
+      </div>
       {loading && <div className="muted">{t("common.loading")}</div>}
 
+      {tab === "cards" && <ProductionCardsTab />}
+      {tab === "kits" && <ProductionKitsTab />}
       {tab === "recipes" && !loading && (
         <div className="card">
           <div className="content table-wrap">
-            {recipes.length === 0 ? (
+            {filteredRecipes.length === 0 ? (
               <div className="muted">{t("common.empty")}</div>
             ) : (
               <table className="table">
@@ -359,7 +431,7 @@ function ProductionInner() {
                   </tr>
                 </thead>
                 <tbody>
-                  {recipes.map((r) => (
+                  {pagedRecipes.map((r) => (
                     <tr key={r.id}>
                       <td>{r.code}</td>
                       <td>{r.name}</td>
@@ -377,13 +449,19 @@ function ProductionInner() {
               </table>
             )}
           </div>
+          <Pagination
+            total={filteredRecipes.length}
+            limit={PAGE_SIZE}
+            offset={rStart}
+            onPageChange={setRecipeOffset}
+          />
         </div>
       )}
 
       {tab === "orders" && !loading && (
         <div className="card">
           <div className="content table-wrap">
-            {orders.length === 0 ? (
+            {filteredOrders.length === 0 ? (
               <div className="muted">{t("common.empty")}</div>
             ) : (
               <table className="table">
@@ -398,7 +476,7 @@ function ProductionInner() {
                   </tr>
                 </thead>
                 <tbody>
-                  {orders.map((o) => (
+                  {pagedOrders.map((o) => (
                     <tr key={o.id}>
                       <td>{o.number}</td>
                       <td>{formatBgDate(o.order_date)}</td>
@@ -419,6 +497,12 @@ function ProductionInner() {
               </table>
             )}
           </div>
+          <Pagination
+            total={filteredOrders.length}
+            limit={PAGE_SIZE}
+            offset={oStart}
+            onPageChange={setOrderOffset}
+          />
         </div>
       )}
 

@@ -33,6 +33,7 @@ const NAV_ITEMS = [
   { href: "/scan", key: "nav.scan" },
   { href: "/internal-docs", key: "nav.internal_docs" },
   { href: "/production", key: "nav.production" },
+  { href: "/production-receipts", key: "nav.production_receipts" },
   { href: "/material-issues", key: "nav.material_issues" },
   { href: "/stock", key: "nav.stock" },
   { href: "/payroll", key: "payroll.dashboard" },

@@ -124,7 +124,7 @@ fn pr_doc_json(db: OrmDb, rq: OrmQuery, row: i64, with_children: i64) -> JObj !I
     return o
 }
 
-fn pr_insert_lines(db: OrmDb, doc_id: i64, d: JsonDoc, root: i64, month: str) -> OrmDb !IO !Net !Time {
+fn pr_insert_lines(db: OrmDb, doc_id: i64, d: JsonDoc, root: i64, month: str, cid: i64) -> OrmDb !IO !Net !Time {
     let mut dd = db
     let src = json_get(d, root, "lines")
     if src >= 0 && json_tag(d, src) == 5 {
@@ -134,26 +134,72 @@ fn pr_insert_lines(db: OrmDb, doc_id: i64, d: JsonDoc, root: i64, month: str) ->
             let el = json_at(d, src, i)
             if json_tag(d, el) == 6 {
                 let pid = pay_int(d, el, "product_id", 0)
-                let sq = pay_s(d, el, "sold_quantity", "0")
-                let mut sr = pay_s(d, el, "sold_amount", "0")
+                let mut sq = pay_s(d, el, "sold_quantity", "")
+                let mr = pay_s(d, el, "sold_amount", "")
+                let mut sr = mr
                 if sr == "" || sr == "0" || sr == "0.00" {
-                    sr = pay_s(d, el, "sold_revenue", "0")
+                    sr = pay_s(d, el, "sold_revenue", "")
                 }
                 let eq = pay_s(d, el, "ending_quantity", "0")
                 let mut qty = pay_s(d, el, "quantity", "")
+                let mut uc = pay_s(d, el, "unit_cost", "")
+                let mut amt = pay_s(d, el, "amount", "")
+                let inn0 = pay_int(d, el, "inventory_account_id", 0)
+                let rev0 = pay_int(d, el, "revenue_account_id", 0)
+                let mut exp = pay_int(d, el, "expense_account_id", 0)
+                let coef = pay_s(d, el, "coefficient", "1")
+                let man = pay_s(d, el, "manual_amount", "")
+                let mut inn = inn0
+                let mut rev = rev0
+                // липсващи полета (напр. идват само product_id + ending_quantity) → от прегледа
+                if sq == "" || qty == "" || amt == "" || uc == "" {
+                    let pv = jobj_encode(pr_preview_json(dd, cid, month))
+                    let pvd = json_parse(pv)
+                    let pv_lines = json_get(pvd, json_root(pvd), "lines")
+                    if pv_lines >= 0 && json_tag(pvd, pv_lines) == 5 {
+                        let pn = json_count(pvd, pv_lines)
+                        let mut pi: i64 = 0
+                        while pi < pn {
+                            let pel = json_at(pvd, pv_lines, pi)
+                            if pay_int(pvd, pel, "product_id", 0) == pid {
+                                if sq == "" {
+                                    sq = pay_s(pvd, pel, "sold_quantity", "0")
+                                }
+                                if uc == "" {
+                                    uc = pay_s(pvd, pel, "unit_cost", "0")
+                                }
+                                if sr == "" {
+                                    sr = pay_s(pvd, pel, "sold_amount", "0")
+                                }
+                                if inn == 0 {
+                                    inn = pay_int(pvd, pel, "inventory_account_id", 0)
+                                }
+                                if rev == 0 {
+                                    rev = pay_int(pvd, pel, "revenue_account_id", 0)
+                                }
+                                if exp == 0 {
+                                    exp = pay_int(pvd, pel, "expense_account_id", 0)
+                                }
+                            }
+                            pi = pi + 1
+                        }
+                    }
+                }
+                if sq == "" {
+                    sq = "0"
+                }
+                if uc == "" {
+                    uc = "0"
+                }
+                if sr == "" {
+                    sr = pr_money((pr_cents(sq) * pr_cents(uc)) / 100)
+                }
                 if qty == "" {
                     qty = pr_qty(pr_cents(sq) + pr_cents(eq))
                 }
-                let uc = pay_s(d, el, "unit_cost", "0")
-                let mut amt = pay_s(d, el, "amount", "")
                 if amt == "" || amt == "0" || amt == "0.00" {
                     amt = pr_money((pr_cents(qty) * pr_cents(uc)) / 100)
                 }
-                let inn = pay_int(d, el, "inventory_account_id", 0)
-                let rev = pay_int(d, el, "revenue_account_id", 0)
-                let exp = pay_int(d, el, "expense_account_id", 0)
-                let coef = pay_s(d, el, "coefficient", "1")
-                let man = pay_s(d, el, "manual_amount", "")
                 let cols: Vec<str> = vec_new()
                 let vals: Vec<str> = vec_new()
                 vec_push(cols, "doc_id"); vec_push(vals, int_to_str(doc_id))
@@ -259,7 +305,7 @@ fn act_pr_create(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
     vec_push(ucols, "number"); vec_push(uvals, concat("ПР-", int_to_str(did)))
     let up = orm_update_by_id(d, pr_doc_table(), did, ucols, uvals)?
     d = orm_db_exec(up)
-    d = pr_insert_lines(d, did, req.doc, req.root, month)?
+    d = pr_insert_lines(d, did, req.doc, req.root, month, pc.company_id)?
     let q = pr_fetch(d, pc.company_id, did)?
     return act_created(orm_db_q(q), pr_doc_json(orm_db_q(q), q, 0, 1)?)
 }
@@ -302,7 +348,7 @@ fn act_pr_update(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
         }
     }
     let month = orm_cell_by(q, 0, "month")
-    d = pr_insert_lines(d, id, req.doc, req.root, month)?
+    d = pr_insert_lines(d, id, req.doc, req.root, month, pc.company_id)?
     let nq = pr_fetch(d, pc.company_id, id)?
     return act_ok(orm_db_q(nq), pr_doc_json(orm_db_q(nq), nq, 0, 1)?)
 }
