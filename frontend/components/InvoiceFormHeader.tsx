@@ -33,6 +33,10 @@ export function InvoiceFormHeader({
   selectedCp,
   setCpOpen,
   setFormError,
+  isMargin,
+  setIsMargin,
+  marginExport,
+  setMarginExport,
 }: {
   t: (k: string) => string;
   direction: string;
@@ -61,6 +65,10 @@ export function InvoiceFormHeader({
   selectedCp: InvoiceFormCounterpart | undefined;
   setCpOpen: (v: boolean) => void;
   setFormError: (v: string) => void;
+  isMargin: boolean;
+  setIsMargin: (v: boolean) => void;
+  marginExport: boolean;
+  setMarginExport: (v: boolean) => void;
 }) {
   return (
     <>
@@ -228,6 +236,18 @@ export function InvoiceFormHeader({
             </select>
           </div>
         )}
+        <div style={{ marginTop: 14 }}>
+          <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontWeight: 500, cursor: "pointer" }}>
+            <input type="checkbox" checked={isMargin} onChange={(e) => setIsMargin(e.target.checked)} />
+            {t("invoices.margin")}
+          </label>
+          {isMargin && direction === "out" && (
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 8, marginLeft: 16, cursor: "pointer" }}>
+              <input type="checkbox" checked={marginExport} onChange={(e) => setMarginExport(e.target.checked)} />
+              {t("invoices.margin_export")}
+            </label>
+          )}
+        </div>
       </section>
 
       <section className="card invoice-section">

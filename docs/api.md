@@ -225,6 +225,13 @@ JSON на екрана (сумите с точка); файлът е XHTML та�
 |--------|-----|
 | GET | `/v1/vat/registers?period=` `/v1/vat/return?period=` |
 | GET | `/v1/vat/export?period=&type=deklar\|pokupki\|prodagbi\|zip` |
+| GET | `/v1/vat/operations/codes` — кодове за колоните (покупки/продажби) |
+| GET/POST | `/v1/vat/operations` — списък (seed при първо отваряне) / нова операция |
+| PATCH/DELETE | `/v1/vat/operations/{id}` — редакция (име, сметки, протокол) / триене |
+| GET | `/v1/vat/margin` — протоколи за маржа (чл.90) |
+| GET | `/v1/vat/margin/preview?month=YYYY-MM` — преглед по стока + грешки |
+| POST | `/v1/vat/margin` `{month}` — създава потвърден протокол и статия 702/4532 |
+| DELETE | `/v1/vat/margin/{id}` — трие протокола и статията |
 | CRUD | `/v1/dividend-distributions` — PATCH `{status}` за одобрение / връщане |
 | POST | `/v1/dividends/{id}/pay` `{is_paid, payment_date}` — само след одобрение |
 | CRUD | `/v1/recipes` (BOM: изход + материали + фира) |

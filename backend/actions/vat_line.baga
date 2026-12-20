@@ -224,6 +224,36 @@ fn vat_neg_line(ln: VatLine) -> VatLine {
     return o
 }
 
+fn vat_reset_amounts(ln0: VatLine) -> VatLine {
+    let mut ln = ln0
+    let z = vat_z()
+    ln.p_no = z
+    ln.p_fb = z
+    ln.p_fv = z
+    ln.p_pb = z
+    ln.p_pv = z
+    ln.p_adj = z
+    ln.p_vop = z
+    ln.s_tb = z
+    ln.s_tv = z
+    ln.s_b20 = z
+    ln.s_v20 = z
+    ln.s_vopb = z
+    ln.s_82 = z
+    ln.s_vopv = z
+    ln.s_pers = z
+    ln.s_b9 = z
+    ln.s_v9 = z
+    ln.s_ch3 = z
+    ln.s_vod = z
+    ln.s_art = z
+    ln.s_svc = z
+    ln.s_69 = z
+    ln.s_ex = z
+    ln.s_tri = z
+    return ln
+}
+
 fn vat_apply_credit(ln: VatLine) -> VatLine {
     if vat_is_credit_doc(ln.doc_type) == 0 {
         return ln
@@ -273,6 +303,9 @@ fn vat_from_invoice(db: OrmDb, ln0: VatLine, inv_id: i64) -> VatFill !IO !Net {
     let mut ln = ln0
     if issue != "" {
         ln.doc_date = issue
+    }
+    if orm_cell_by_i64(iq, 0, "is_margin") == 1 && ln.kind == "sales" {
+        return vat_fill_ok(orm_db_q(iq), vat_reset_amounts(ln))
     }
     let lq = invoice_lines_by_invoice(orm_db_q(iq), inv_id)?
     if orm_ok_q(lq) == 0 {

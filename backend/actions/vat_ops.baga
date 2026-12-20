@@ -1,0 +1,463 @@
+// actions/vat_ops.baga — междинна настройка „ДДС операции“: категория, код за
+// колоната, допълнителен код, ставка, сметки и протокол. Порт на
+// Botyaga.Vat.Operations.
+
+import "../models/account.baga"
+import "vat_fmt.baga"
+import "payroll_util.baga"
+import "payroll_sort.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/action.baga"
+import "fmrbaga/jsonx.baga"
+import "ormbaga/orm.baga"
+import "std/json/json.baga"
+import "std/str/str.baga"
+
+fn vo_table() -> str {
+    return "vat_operations"
+}
+
+fn vo_cols() -> Vec<str> {
+    let c: Vec<str> = vec_new()
+    vec_push(c, "id")
+    vec_push(c, "company_id")
+    vec_push(c, "name")
+    vec_push(c, "category")
+    vec_push(c, "code")
+    vec_push(c, "additional")
+    vec_push(c, "rate")
+    vec_push(c, "counterpart_account_id")
+    vec_push(c, "vat_account_id")
+    vec_push(c, "protocol")
+    vec_push(c, "oss_country")
+    vec_push(c, "oss_rate_kind")
+    vec_push(c, "oss_supply_kind")
+    return c
+}
+
+fn vo_to_json(q: OrmQuery, row: i64) -> JObj {
+    let mut o = jobj_new()
+    o = jobj_i64(o, "id", orm_cell_by_i64(q, row, "id"))
+    o = jobj_str(o, "name", orm_cell_by(q, row, "name"))
+    o = jobj_str(o, "category", orm_cell_by(q, row, "category"))
+    o = jobj_i64(o, "code", orm_cell_by_i64(q, row, "code"))
+    o = jobj_i64(o, "additional", orm_cell_by_i64(q, row, "additional"))
+    o = jobj_str(o, "rate", orm_cell_by(q, row, "rate"))
+    o = jobj_i64(o, "counterpart_account_id", orm_cell_by_i64(q, row, "counterpart_account_id"))
+    o = jobj_i64(o, "vat_account_id", orm_cell_by_i64(q, row, "vat_account_id"))
+    o = jobj_str(o, "protocol", orm_cell_by(q, row, "protocol"))
+    o = jobj_str(o, "oss_country", orm_cell_by(q, row, "oss_country"))
+    o = jobj_str(o, "oss_rate_kind", orm_cell_by(q, row, "oss_rate_kind"))
+    o = jobj_str(o, "oss_supply_kind", orm_cell_by(q, row, "oss_supply_kind"))
+    return o
+}
+
+fn vo_list_q(db: OrmDb, company_id: i64) -> OrmQuery !IO !Net {
+    return kv_where_star(db, vo_table(), "company_id", int_to_str(company_id))?
+}
+
+fn vo_find(db: OrmDb, id: i64) -> OrmQuery !IO !Net {
+    return kv_find_star(db, vo_table(), id)?
+}
+
+fn vo_dup(db: OrmDb, company_id: i64, category: str, name: str, exclude_id: i64) -> i64 !IO !Net {
+    let q = vo_list_q(db, company_id)?
+    if orm_ok_q(q) == 0 {
+        return 0
+    }
+    let mut i: i64 = 0
+    while i < orm_nrows(q) {
+        let id = orm_cell_by_i64(q, i, "id")
+        if id != exclude_id && orm_cell_by(q, i, "category") == category && orm_cell_by(q, i, "name") == name {
+            return 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn vo_account_ok(db: OrmDb, company_id: i64, id: i64) -> i64 !IO !Net {
+    if id <= 0 {
+        return 1
+    }
+    let q = account_find(db, id)?
+    if orm_ok_q(q) == 0 || orm_nrows(q) < 1 {
+        return 0
+    }
+    if orm_cell_by_i64(q, 0, "company_id") != company_id {
+        return 0
+    }
+    return 1
+}
+
+fn vo_seed_once(db: OrmDb, company_id: i64) -> OrmDb !IO !Net !Time {
+    let q = vo_list_q(db, company_id)?
+    if orm_ok_q(q) == 0 || orm_nrows(q) > 0 {
+        return orm_db_q(q)
+    }
+    let mut d = orm_db_q(q)
+    let names: Vec<str> = vec_new()
+    let cats: Vec<str> = vec_new()
+    let codes: Vec<str> = vec_new()
+    let rates: Vec<str> = vec_new()
+    let adds: Vec<str> = vec_new()
+    let protos: Vec<str> = vec_new()
+    // покупки
+    vec_push(cats, "purchase"); vec_push(names, "Не влиза в дневник (покупки)"); vec_push(codes, "0"); vec_push(rates, "0"); vec_push(adds, "0"); vec_push(protos, "")
+    vec_push(cats, "purchase"); vec_push(names, "Покупки 20% с пълен ДК"); vec_push(codes, "1"); vec_push(rates, "20"); vec_push(adds, "0"); vec_push(protos, "")
+    vec_push(cats, "purchase"); vec_push(names, "Покупки 9% с пълен ДК"); vec_push(codes, "1"); vec_push(rates, "9"); vec_push(adds, "0"); vec_push(protos, "")
+    vec_push(cats, "purchase"); vec_push(names, "Покупки 20% с частичен ДК"); vec_push(codes, "2"); vec_push(rates, "20"); vec_push(adds, "0"); vec_push(protos, "")
+    vec_push(cats, "purchase"); vec_push(names, "Покупки 9% с частичен ДК"); vec_push(codes, "2"); vec_push(rates, "9"); vec_push(adds, "0"); vec_push(protos, "")
+    vec_push(cats, "purchase"); vec_push(names, "Покупки без ДДС"); vec_push(codes, "3"); vec_push(rates, "0"); vec_push(adds, "0"); vec_push(protos, "")
+    vec_push(cats, "purchase"); vec_push(names, "Покупки без право на ДК"); vec_push(codes, "4"); vec_push(rates, "0"); vec_push(adds, "0"); vec_push(protos, "")
+    vec_push(cats, "purchase"); vec_push(names, "ВОП / получена услуга ЕС (протокол чл.117)"); vec_push(codes, "1"); vec_push(rates, "20"); vec_push(adds, "0"); vec_push(protos, "чл. 117")
+    vec_push(cats, "purchase"); vec_push(names, "Получена услуга от трети страни (протокол чл.117)"); vec_push(codes, "1"); vec_push(rates, "20"); vec_push(adds, "0"); vec_push(protos, "чл. 117")
+    vec_push(cats, "purchase"); vec_push(names, "Покупка като посредник в тристранна операция"); vec_push(codes, "5"); vec_push(rates, "0"); vec_push(adds, "0"); vec_push(protos, "")
+    vec_push(cats, "purchase"); vec_push(names, "Получени доставки по чл.163а, част I"); vec_push(codes, "1"); vec_push(rates, "20"); vec_push(adds, "20"); vec_push(protos, "")
+    vec_push(cats, "purchase"); vec_push(names, "Получени доставки по чл.163а, част II"); vec_push(codes, "1"); vec_push(rates, "20"); vec_push(adds, "21"); vec_push(protos, "")
+    vec_push(cats, "purchase"); vec_push(names, "Покупка по режим на маржа"); vec_push(codes, "3"); vec_push(rates, "0"); vec_push(adds, "30"); vec_push(protos, "")
+    vec_push(cats, "purchase"); vec_push(names, "Покупка на обща туристическа услуга"); vec_push(codes, "3"); vec_push(rates, "0"); vec_push(adds, "31"); vec_push(protos, "")
+    // продажби
+    vec_push(cats, "sales"); vec_push(names, "Не влиза в дневник (продажби)"); vec_push(codes, "0"); vec_push(rates, "0"); vec_push(adds, "0"); vec_push(protos, "")
+    vec_push(cats, "sales"); vec_push(names, "Продажби 20%"); vec_push(codes, "1"); vec_push(rates, "20"); vec_push(adds, "0"); vec_push(protos, "")
+    vec_push(cats, "sales"); vec_push(names, "Продажби 9%"); vec_push(codes, "2"); vec_push(rates, "9"); vec_push(adds, "0"); vec_push(protos, "")
+    vec_push(cats, "sales"); vec_push(names, "Продажби 0% по глава трета"); vec_push(codes, "3"); vec_push(rates, "0"); vec_push(adds, "0"); vec_push(protos, "")
+    vec_push(cats, "sales"); vec_push(names, "ВОД"); vec_push(codes, "4"); vec_push(rates, "0"); vec_push(adds, "1"); vec_push(protos, "")
+    vec_push(cats, "sales"); vec_push(names, "Услуги по чл.21, ал.2"); vec_push(codes, "5"); vec_push(rates, "0"); vec_push(adds, "3"); vec_push(protos, "")
+    vec_push(cats, "sales"); vec_push(names, "Доставки по чл.69, ал.2"); vec_push(codes, "6"); vec_push(rates, "0"); vec_push(adds, "0"); vec_push(protos, "")
+    vec_push(cats, "sales"); vec_push(names, "Дистанционни продажби"); vec_push(codes, "7"); vec_push(rates, "0"); vec_push(adds, "0"); vec_push(protos, "")
+    vec_push(cats, "sales"); vec_push(names, "Освободени доставки"); vec_push(codes, "8"); vec_push(rates, "0"); vec_push(adds, "0"); vec_push(protos, "")
+    vec_push(cats, "sales"); vec_push(names, "Доставки от посредник в тристранна операция"); vec_push(codes, "9"); vec_push(rates, "0"); vec_push(adds, "2"); vec_push(protos, "")
+    vec_push(cats, "sales"); vec_push(names, "Доставки по чл.140, 146 и 173"); vec_push(codes, "10"); vec_push(rates, "0"); vec_push(adds, "0"); vec_push(protos, "")
+    vec_push(cats, "sales"); vec_push(names, "Доставки по чл.163а, част I"); vec_push(codes, "1"); vec_push(rates, "20"); vec_push(adds, "20"); vec_push(protos, "")
+    vec_push(cats, "sales"); vec_push(names, "Доставки по чл.163а, част II"); vec_push(codes, "1"); vec_push(rates, "20"); vec_push(adds, "21"); vec_push(protos, "")
+    vec_push(cats, "sales"); vec_push(names, "Продажба по режим на маржа"); vec_push(codes, "1"); vec_push(rates, "0"); vec_push(adds, "30"); vec_push(protos, "")
+    vec_push(cats, "sales"); vec_push(names, "Продажба на обща туристическа услуга"); vec_push(codes, "1"); vec_push(rates, "0"); vec_push(adds, "31"); vec_push(protos, "")
+    let mut i: i64 = 0
+    while i < vec_len(names) {
+        let cols: Vec<str> = vec_new()
+        let vals: Vec<str> = vec_new()
+        vec_push(cols, "company_id"); vec_push(vals, int_to_str(company_id))
+        vec_push(cols, "name"); vec_push(vals, vec_get(names, i))
+        vec_push(cols, "category"); vec_push(vals, vec_get(cats, i))
+        vec_push(cols, "code"); vec_push(vals, vec_get(codes, i))
+        vec_push(cols, "additional"); vec_push(vals, vec_get(adds, i))
+        vec_push(cols, "rate"); vec_push(vals, vec_get(rates, i))
+        vec_push(cols, "counterpart_account_id"); vec_push(vals, "0")
+        vec_push(cols, "vat_account_id"); vec_push(vals, "0")
+        vec_push(cols, "protocol"); vec_push(vals, vec_get(protos, i))
+        vec_push(cols, "oss_country"); vec_push(vals, "")
+        vec_push(cols, "oss_rate_kind"); vec_push(vals, "")
+        vec_push(cols, "oss_supply_kind"); vec_push(vals, "")
+        vec_push(cols, "created_at"); vec_push(vals, kv_now_iso()?)
+        let ins = pay_insert(d, vo_table(), cols, vals)?
+        d = orm_db_q(ins)
+        i = i + 1
+    }
+    return d
+}
+
+fn vo_codes_obj() -> JObj {
+    let mut p = JObj { keys: vec_new(), vals: vec_new() }
+    let mut s = JObj { keys: vec_new(), vals: vec_new() }
+    vec_push(p.keys, "0"); vec_push(p.vals, json_escape("не влиза"))
+    vec_push(p.keys, "1"); vec_push(p.vals, json_escape("пълен ДК"))
+    vec_push(p.keys, "2"); vec_push(p.vals, json_escape("частичен ДК"))
+    vec_push(p.keys, "3"); vec_push(p.vals, json_escape("без ДДС"))
+    vec_push(p.keys, "4"); vec_push(p.vals, json_escape("без ДК"))
+    vec_push(p.keys, "5"); vec_push(p.vals, json_escape("посредник"))
+    vec_push(s.keys, "0"); vec_push(s.vals, json_escape("не влиза"))
+    vec_push(s.keys, "1"); vec_push(s.vals, json_escape("20%"))
+    vec_push(s.keys, "2"); vec_push(s.vals, json_escape("9%"))
+    vec_push(s.keys, "3"); vec_push(s.vals, json_escape("0% гл.3"))
+    vec_push(s.keys, "4"); vec_push(s.vals, json_escape("ВОД"))
+    vec_push(s.keys, "5"); vec_push(s.vals, json_escape("чл.21 ал.2"))
+    vec_push(s.keys, "6"); vec_push(s.vals, json_escape("чл.69 ал.2"))
+    vec_push(s.keys, "7"); vec_push(s.vals, json_escape("дистанционни"))
+    vec_push(s.keys, "8"); vec_push(s.vals, json_escape("освободени"))
+    vec_push(s.keys, "9"); vec_push(s.vals, json_escape("посредник"))
+    vec_push(s.keys, "10"); vec_push(s.vals, json_escape("чл.140/146/173"))
+    let mut o = jobj_new()
+    o = jobj_obj(o, "purchase", p)
+    o = jobj_obj(o, "sales", s)
+    return o
+}
+
+fn act_vatops_codes(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let auth = act_require_perm(ctx, db, "vat:read")?
+    if auth.ok == 0 {
+        return auth.out
+    }
+    return act_ok(db, vo_codes_obj())
+}
+
+fn act_vatops_index(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let auth = act_require_perm(ctx, db, "vat:read")?
+    if auth.ok == 0 {
+        return auth.out
+    }
+    let ac = active_company_id(db, auth.ctx.user_sub)?
+    if ac.id <= 0 {
+        return act_err(ac.db, 422, "няма избрана активна фирма")
+    }
+    let d = vo_seed_once(ac.db, ac.id)?
+    let q0 = vo_list_q(d, ac.id)?
+    if orm_ok_q(q0) == 0 {
+        return act_err(orm_db_q(q0), 500, orm_err_q(q0))
+    }
+    let mut arr = jarr_new()
+    let n = orm_nrows(q0)
+    let idx = pay_sorted_idx(q0, "category", 0, 0)
+    let mut i: i64 = 0
+    while i < n {
+        let row = vec_get(idx, i)
+        arr = jarr_obj(arr, vo_to_json(q0, row))
+        i = i + 1
+    }
+    let mut o = jobj_new()
+    o = jobj_raw(o, "items", jarr_encode(arr))
+    return act_ok(orm_db_q(q0), o)
+}
+
+fn act_vatops_seed(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let auth = act_require_perm(ctx, db, "vat:write")?
+    if auth.ok == 0 {
+        return auth.out
+    }
+    let ac = active_company_id(db, auth.ctx.user_sub)?
+    if ac.id <= 0 {
+        return act_err(ac.db, 422, "няма избрана активна фирма")
+    }
+    let d = vo_seed_once(ac.db, ac.id)?
+    return act_ok(d, jobj_new())
+}
+
+fn act_vatops_create(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let auth = act_require_perm(ctx, db, "vat:write")?
+    if auth.ok == 0 {
+        return auth.out
+    }
+    let ac = active_company_id(db, auth.ctx.user_sub)?
+    if ac.id <= 0 {
+        return act_err(ac.db, 422, "няма избрана активна фирма")
+    }
+    let req = pay_req(ctx, ac.db)
+    if req.ok == 0 {
+        return req.out
+    }
+    let mut d = ac.db
+    let name = str_trim(pay_s(req.doc, req.root, "name", ""))
+    if name == "" {
+        return act_err(d, 422, "name е задължително")
+    }
+    let category = str_trim(pay_s(req.doc, req.root, "category", ""))
+    if category != "purchase" && category != "sales" {
+        return act_err(d, 422, "category трябва да е purchase или sales")
+    }
+    if vo_dup(d, ac.id, category, name, 0) == 1 {
+        return act_err(d, 422, "вече има операция със същото име за тази категория")
+    }
+    let mut cp_acc = pay_int(req.doc, req.root, "counterpart_account_id", 0)
+    let mut vat_acc = pay_int(req.doc, req.root, "vat_account_id", 0)
+    if vo_account_ok(d, ac.id, cp_acc) == 0 || vo_account_ok(d, ac.id, vat_acc) == 0 {
+        return act_err(d, 422, "сметката не е намерена във фирмата")
+    }
+    let code = pay_int(req.doc, req.root, "code", 0)
+    let add = pay_int(req.doc, req.root, "additional", 0)
+    let rate = pay_s(req.doc, req.root, "rate", "20")
+    let prot = pay_s(req.doc, req.root, "protocol", "")
+    let oss_c = pay_s(req.doc, req.root, "oss_country", "")
+    let oss_rk = pay_s(req.doc, req.root, "oss_rate_kind", "")
+    let oss_sk = pay_s(req.doc, req.root, "oss_supply_kind", "")
+    let cols: Vec<str> = vec_new()
+    let vals: Vec<str> = vec_new()
+    vec_push(cols, "company_id"); vec_push(vals, int_to_str(ac.id))
+    vec_push(cols, "name"); vec_push(vals, name)
+    vec_push(cols, "category"); vec_push(vals, category)
+    vec_push(cols, "code"); vec_push(vals, int_to_str(code))
+    vec_push(cols, "additional"); vec_push(vals, int_to_str(add))
+    vec_push(cols, "rate"); vec_push(vals, rate)
+    vec_push(cols, "counterpart_account_id"); vec_push(vals, int_to_str(cp_acc))
+    vec_push(cols, "vat_account_id"); vec_push(vals, int_to_str(vat_acc))
+    vec_push(cols, "protocol"); vec_push(vals, prot)
+    vec_push(cols, "oss_country"); vec_push(vals, oss_c)
+    vec_push(cols, "oss_rate_kind"); vec_push(vals, oss_rk)
+    vec_push(cols, "oss_supply_kind"); vec_push(vals, oss_sk)
+    vec_push(cols, "created_at"); vec_push(vals, kv_now_iso()?)
+    let ins = pay_insert(d, vo_table(), cols, vals)?
+    if orm_ok_q(ins) == 0 || orm_nrows(ins) < 1 {
+        return act_err(orm_db_q(ins), 500, "операцията не се записа")
+    }
+    return act_created(orm_db_q(ins), vo_to_json(ins, 0))
+}
+
+fn act_vatops_update(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let auth = act_require_perm(ctx, db, "vat:write")?
+    if auth.ok == 0 {
+        return auth.out
+    }
+    let ac = active_company_id(db, auth.ctx.user_sub)?
+    if ac.id <= 0 {
+        return act_err(ac.db, 422, "няма избрана активна фирма")
+    }
+    let id = fmr_param_i64(ctx, "id")
+    let q = vo_find(ac.db, id)?
+    if orm_ok_q(q) == 0 {
+        return act_err(orm_db_q(q), 500, orm_err_q(q))
+    }
+    if orm_nrows(q) < 1 || orm_cell_by_i64(q, 0, "company_id") != ac.id {
+        return act_404(orm_db_q(q), "операцията не е намерена")
+    }
+    let mut d = orm_db_q(q)
+    let req = pay_req(ctx, d)
+    if req.ok == 0 {
+        return req.out
+    }
+    let category = orm_cell_by(q, 0, "category")
+    let name = str_trim(pay_s(req.doc, req.root, "name", orm_cell_by(q, 0, "name")))
+    if name == "" {
+        return act_err(d, 422, "name е задължително")
+    }
+    if vo_dup(d, ac.id, category, name, id) == 1 {
+        return act_err(d, 422, "вече има операция със същото име за тази категория")
+    }
+    let cp_acc = pay_int(req.doc, req.root, "counterpart_account_id", orm_cell_by_i64(q, 0, "counterpart_account_id"))
+    let vat_acc = pay_int(req.doc, req.root, "vat_account_id", orm_cell_by_i64(q, 0, "vat_account_id"))
+    if vo_account_ok(d, ac.id, cp_acc) == 0 || vo_account_ok(d, ac.id, vat_acc) == 0 {
+        return act_err(d, 422, "сметката не е намерена във фирмата")
+    }
+    let protocol = pay_s(req.doc, req.root, "protocol", orm_cell_by(q, 0, "protocol"))
+    let cols: Vec<str> = vec_new()
+    let vals: Vec<str> = vec_new()
+    vec_push(cols, "name"); vec_push(vals, name)
+    vec_push(cols, "counterpart_account_id"); vec_push(vals, int_to_str(cp_acc))
+    vec_push(cols, "vat_account_id"); vec_push(vals, int_to_str(vat_acc))
+    vec_push(cols, "protocol"); vec_push(vals, protocol)
+    let up = orm_update_by_id(d, vo_table(), id, cols, vals)?
+    if orm_ok(up) == 0 {
+        return act_err(orm_db_exec(up), 500, orm_err_exec(up))
+    }
+    d = orm_db_exec(up)
+    let nq = vo_find(d, id)?
+    return act_ok(orm_db_q(nq), vo_to_json(nq, 0))
+}
+
+fn act_vatops_delete(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let auth = act_require_perm(ctx, db, "vat:write")?
+    if auth.ok == 0 {
+        return auth.out
+    }
+    let ac = active_company_id(db, auth.ctx.user_sub)?
+    if ac.id <= 0 {
+        return act_err(ac.db, 422, "няма избрана активна фирма")
+    }
+    let id = fmr_param_i64(ctx, "id")
+    let q = vo_find(ac.db, id)?
+    if orm_ok_q(q) == 0 {
+        return act_err(orm_db_q(q), 500, orm_err_q(q))
+    }
+    if orm_nrows(q) < 1 || orm_cell_by_i64(q, 0, "company_id") != ac.id {
+        return act_404(orm_db_q(q), "операцията не е намерена")
+    }
+    let dl = kv_delete_by_id(orm_db_q(q), vo_table(), id)?
+    if orm_ok(dl) == 0 {
+        return act_err(orm_db_exec(dl), 500, orm_err_exec(dl))
+    }
+    return act_no_content(orm_db_exec(dl))
+}
+
+// ── за осчетоводяване: операцията за фактура по категория/ставка/протокол ──
+
+struct VoPick {
+    db: OrmDb,
+    cp: i64,
+    vat: i64
+}
+
+fn vo_find_op(db: OrmDb, company_id: i64, category: str, code: i64, additional: i64, rate: str) -> OrmQuery !IO !Net {
+    let q = vo_list_q(db, company_id)?
+    if orm_ok_q(q) == 0 {
+        return q
+    }
+    let cols = vo_cols()
+    let cells: Vec<str> = vec_new()
+    let nulls: Vec<i64> = vec_new()
+    let mut i: i64 = 0
+    let mut n: i64 = 0
+    while i < orm_nrows(q) {
+        if n == 0 && orm_cell_by(q, i, "category") == category && orm_cell_by_i64(q, i, "code") == code && orm_cell_by_i64(q, i, "additional") == additional && orm_cell_by(q, i, "rate") == rate {
+            let mut c: i64 = 0
+            while c < vec_len(cols) {
+                vec_push(cells, orm_cell(q, i, c))
+                vec_push(nulls, 0)
+                c = c + 1
+            }
+            n = 1
+        }
+        i = i + 1
+    }
+    return kv_query_ok(orm_db_q(q), cols, cells, nulls, n)
+}
+
+fn vo_pick_row(q: OrmQuery) -> VoPick {
+    if orm_ok_q(q) == 1 && orm_nrows(q) > 0 {
+        return VoPick { db: orm_db_q(q), cp: orm_cell_by_i64(q, 0, "counterpart_account_id"), vat: orm_cell_by_i64(q, 0, "vat_account_id") }
+    }
+    return VoPick { db: orm_db_q(q), cp: 0, vat: 0 }
+}
+
+fn vo_for_invoice(db: OrmDb, company_id: i64, direction: str, rate: str, proto: i64, additional: i64) -> VoPick !IO !Net {
+    let mut category = "sales"
+    if direction == "in" {
+        category = "purchase"
+    }
+    let mut code: i64 = 3
+    if direction == "in" {
+        if proto == 1 {
+            code = 1
+        } else if rate == "20" || rate == "9" {
+            code = 1
+        }
+    } else {
+        if rate == "20" {
+            code = 1
+        } else if rate == "9" {
+            code = 2
+        }
+    }
+    let q0 = vo_find_op(db, company_id, category, code, 0, rate)?
+    if orm_ok_q(q0) == 1 && orm_nrows(q0) > 0 {
+        return vo_pick_row(q0)
+    }
+    if additional != 0 {
+        let q1 = vo_find_op(orm_db_q(q0), company_id, category, code, additional, rate)?
+        return vo_pick_row(q1)
+    }
+    return vo_pick_row(q0)
+}
+
+// Избор за конкретна фактура: доминантна ставка от редовете, протокол по
+// чл.117/вид 09 и доп. код по чл.163а.
+fn vo_for_invoice_doc(db: OrmDb, company_id: i64, direction: str, doc_type: str, vat_article: str, vat_exemption: str, lq: OrmQuery) -> VoPick !IO !Net {
+    let mut dom_rate = "0"
+    let mut ri: i64 = 0
+    while ri < orm_nrows(lq) {
+        let rk = vat_rate_kind(orm_cell_by(lq, ri, "vat_rate"))
+        if rk == "20" {
+            dom_rate = "20"
+        } else if rk == "9" && dom_rate != "20" {
+            dom_rate = "9"
+        }
+        ri = ri + 1
+    }
+    let mut proto_flag: i64 = 0
+    if doc_type == "09" || str_find(vat_article, "117") >= 0 {
+        proto_flag = 1
+    }
+    let mut add_code: i64 = 0
+    if str_find(vat_article, "163а") >= 0 || str_find(vat_exemption, "163а") >= 0 {
+        add_code = 20
+    }
+    return vo_for_invoice(db, company_id, direction, dom_rate, proto_flag, add_code)
+}

@@ -1,0 +1,42 @@
+// routes_vat_ext.baga — ДДС операции и протокол за маржа (чл.90): регистрация
+// и диспечер. Отделен файл заради filesize gate.
+
+import "actions/vat_ops.baga"
+import "actions/vat_margin.baga"
+import "routes_rid.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/respond.baga"
+import "ormbaga/orm.baga"
+
+struct VatExtDispatch {
+    handled: i64,
+    out: FmrOut
+}
+
+fn fmr_register_vat_ext(app_in: FmrApp) -> FmrApp {
+    let mut app = app_in
+    app = fmr_route_meta(app, "GET", "/v1/vat/operations/codes", RID_VATOPS_CODES(), "", "vat", 0, "", "VatOpCodes", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/vat/operations", RID_VATOPS_INDEX(), "", "vat", 0, "", "VatOpList", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/vat/operations", RID_VATOPS_CREATE(), "", "vat", 0, "VatOpCreate", "VatOp", "201", "")
+    app = fmr_route_meta(app, "PATCH", "/v1/vat/operations/{id}", RID_VATOPS_UPDATE(), "", "vat", 0, "VatOpUpdate", "VatOp", "200", "")
+    app = fmr_route_meta(app, "DELETE", "/v1/vat/operations/{id}", RID_VATOPS_DELETE(), "", "vat", 0, "", "-", "204", "")
+    app = fmr_route_meta(app, "GET", "/v1/vat/margin", RID_MARGIN_LIST(), "", "vat", 0, "", "MarginProtocolList", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/vat/margin/preview", RID_MARGIN_PREVIEW(), "", "vat", 0, "", "MarginPreview", "200", "month")
+    app = fmr_route_meta(app, "POST", "/v1/vat/margin", RID_MARGIN_CREATE(), "", "vat", 0, "MarginCreate", "MarginProtocol", "201", "")
+    app = fmr_route_meta(app, "DELETE", "/v1/vat/margin/{id}", RID_MARGIN_DELETE(), "", "vat", 0, "", "-", "204", "")
+    return app
+}
+
+fn fmr_dispatch_vat_ext(id: i64, ctx: FmrCtx, db: OrmDb) -> VatExtDispatch !IO !Net !Random !Time {
+    if id == RID_VATOPS_CODES() { return VatExtDispatch { handled: 1, out: act_vatops_codes(ctx, db)? } }
+    if id == RID_VATOPS_INDEX() { return VatExtDispatch { handled: 1, out: act_vatops_index(ctx, db)? } }
+    if id == RID_VATOPS_CREATE() { return VatExtDispatch { handled: 1, out: act_vatops_create(ctx, db)? } }
+    if id == RID_VATOPS_UPDATE() { return VatExtDispatch { handled: 1, out: act_vatops_update(ctx, db)? } }
+    if id == RID_VATOPS_DELETE() { return VatExtDispatch { handled: 1, out: act_vatops_delete(ctx, db)? } }
+    if id == RID_MARGIN_LIST() { return VatExtDispatch { handled: 1, out: act_margin_list(ctx, db)? } }
+    if id == RID_MARGIN_PREVIEW() { return VatExtDispatch { handled: 1, out: act_margin_preview(ctx, db)? } }
+    if id == RID_MARGIN_CREATE() { return VatExtDispatch { handled: 1, out: act_margin_create(ctx, db)? } }
+    if id == RID_MARGIN_DELETE() { return VatExtDispatch { handled: 1, out: act_margin_delete(ctx, db)? } }
+    return VatExtDispatch { handled: 0, out: fmr_out(fmr_json(200, "{}"), db) }
+}

@@ -11,6 +11,7 @@ import { DocumentSeriesTab, DocSeries } from "../../components/DocumentSeriesTab
 import { ClosingSettingsTab } from "../../components/ClosingSettingsTab";
 import { SettingsStockTab } from "../../components/SettingsStockTab";
 import { SettingsAutomationTab } from "../../components/SettingsAutomationTab";
+import { SettingsVatOpsTab } from "../../components/SettingsVatOpsTab";
 import { FsFormulasTab } from "../../components/FsFormulasTab";
 import { SettingsCompanyTab } from "../../components/SettingsCompanyTab";
 import { SettingsSaftTab } from "../../components/SettingsSaftTab";
@@ -47,7 +48,7 @@ function parseKeys(raw: unknown): { mistral_api_key: string; zhipu_api_key: stri
 function SettingsInner() {
   const { t } = useI18n();
   const [activeId, setActiveId] = useState(0);
-  const [tab, setTab] = useState<0 | 1 | 2 | 3 | 4 | 5 | 6>(0);
+  const [tab, setTab] = useState<0 | 1 | 2 | 3 | 4 | 5 | 6 | 7>(0);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [splitting, setSplitting] = useState(false);
@@ -511,6 +512,12 @@ function SettingsInner() {
         >
           {t("settings.tab.automation")}
         </button>
+        <button
+          className={`tab${tab === 7 ? " tab-active" : ""}`}
+          onClick={() => setTab(7)}
+        >
+          {t("settings.tab.vatops")}
+        </button>
       </div>
 
       {tab === 0 && (
@@ -586,6 +593,7 @@ function SettingsInner() {
       {tab === 4 && <ClosingSettingsTab />}
       {tab === 5 && <SettingsStockTab />}
       {tab === 6 && <SettingsAutomationTab />}
+      {tab === 7 && <SettingsVatOpsTab />}
     </>
   );
 }

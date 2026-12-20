@@ -11,6 +11,7 @@ import "acl.baga"
 import "active_company.baga"
 import "vat_line.baga"
 import "vat_files.baga"
+import "vat_margin.baga"
 import "fmrbaga/app.baga"
 import "fmrbaga/ctx.baga"
 import "fmrbaga/action.baga"
@@ -122,6 +123,16 @@ fn vat_sort_vins(vins: Vec<str>) -> Vec<str> {
     return out
 }
 
+
+fn vat_dec_from_cents(c: i64) -> Decimal {
+    let d = dec_from_i64(c)
+    let r = dec_div(d, dec_from_i64(100))
+    if r.ok == 1 {
+        return r.value
+    }
+    return dec_zero()
+}
+
 fn vat_base_from_total(total: str, vat: str) -> Decimal {
     return vat_dsub(vat_parse_amt(total), vat_parse_amt(vat))
 }
@@ -212,6 +223,34 @@ fn vat_collect(db: OrmDb, period: str, company_id: i64) -> VatPack !IO !Net {
             }
         }
         i = i + 1
+    }
+    // Протокол за маржа (вид 09): ДДС върху положителния марж в колона 11/12
+    // (износ → 0%). Редовете са след фактурите, както в референтния ДДС дневник.
+    let mj = mg_journal_rows(db2, company_id_of_pack, period)?
+    if mj.ok == 0 {
+        return vat_pack_err(mj.db, "неуспешно четене на протокол за маржа")
+    }
+    db2 = mj.db
+    let mut mi: i64 = 0
+    while mi < vec_len(mj.rows) {
+        let mr = vec_get(mj.rows, mi)
+        let mut mln = vat_line_empty("sales")
+        mln.doc_type = "09"
+        mln.doc_no = concat("МАРЖ-", period)
+        mln.doc_date = concat(period, "-01")
+        mln.cp_vat = vat_with_bg(company_vat)
+        mln.cp_name = company_name
+        mln.goods = "Протокол марж чл.90"
+        if mr.export == 1 {
+            mln = vat_add_sale(mln, vat_dec_from_cents(mr.base_c), vat_z(), "0", "")
+        } else {
+            mln = vat_add_sale(mln, vat_dec_from_cents(mr.base_c), vat_dec_from_cents(mr.vat_c), "20", "")
+        }
+        let mrow = cells.sales_n + 1
+        cells = vat_cells_add(cells, mln)
+        sales = jarr_obj(sales, vat_line_json(mln, 0, mrow))
+        pro = nap_cat(pro, vat_pro_line(company_vat, period_fin, branch, mrow, mln))
+        mi = mi + 1
     }
     cells = vat_cells_finish(cells)
     // Ръчно въведени клетки за периода (същата фирма като пакета).

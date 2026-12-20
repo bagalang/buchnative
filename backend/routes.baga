@@ -75,6 +75,7 @@ import "std/time/time.baga"
 import "routes_rid.baga"
 import "routes_payroll.baga"
 import "routes_contracts.baga"
+import "routes_vat_ext.baga"
 
 
 
@@ -297,6 +298,7 @@ fn fmr_build_app() -> FmrApp !IO {
 
     app = fmr_register_payroll(app)
     app = fmr_register_contracts(app)
+    app = fmr_register_vat_ext(app)
     return app
 }
 
@@ -539,6 +541,10 @@ fn fmr_dispatch(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Random !Time {
     let cd = fmr_dispatch_contracts(id, ctx, db)?
     if cd.handled == 1 {
         return cd.out
+    }
+    let vd = fmr_dispatch_vat_ext(id, ctx, db)?
+    if vd.handled == 1 {
+        return vd.out
     }
     let pd = fmr_dispatch_payroll(id, ctx, db)?
     if pd.handled == 1 {

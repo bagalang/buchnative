@@ -51,6 +51,8 @@ fn invoice_cols() -> Vec<str> {
     vec_push(c, "customs_statistical")
     vec_push(c, "customs_duty")
     vec_push(c, "customs_vat")
+    vec_push(c, "is_margin")
+    vec_push(c, "margin_export")
     vec_push(c, "created_at")
     return c
 }
@@ -135,6 +137,8 @@ fn invoice_to_json(q: OrmQuery, row: i64) -> JObj {
     if cv != "" && cv != "0" && cv != "0.00" {
         o = jobj_str(o, "customs_vat", cv)
     }
+    o = jobj_i64(o, "is_margin", orm_cell_by_i64(q, row, "is_margin"))
+    o = jobj_i64(o, "margin_export", orm_cell_by_i64(q, row, "margin_export"))
     let ca = orm_cell_by(q, row, "created_at")
     if ca != "" {
         o = jobj_str(o, "created_at", ca)

@@ -135,6 +135,8 @@ export interface Invoice {
   location_id?: number;
   bank_account_id?: number;
   is_paid?: boolean;
+  is_margin?: number;
+  margin_export?: number;
   lines?: InvoiceLine[];
   counterpart?: InvoiceParty;
   company?: InvoiceParty;

@@ -60,6 +60,8 @@ export function InvoiceForm({ mode, invoiceId }: Props) {
   const [notes, setNotes] = useState("");
   const [discountPercent, setDiscountPercent] = useState("0");
   const [vatExemption, setVatExemption] = useState("");
+  const [isMargin, setIsMargin] = useState(false);
+  const [marginExport, setMarginExport] = useState(false);
   const [originalInvoiceId, setOriginalInvoiceId] = useState("");
   const [pricesIncludeVat, setPricesIncludeVat] = useState(false);
 
@@ -184,6 +186,8 @@ export function InvoiceForm({ mode, invoiceId }: Props) {
         setNotes(inv.notes || "");
         setDiscountPercent(inv.discount_percent || "0");
         setVatExemption(inv.vat_exemption_reason || "");
+        setIsMargin(Number(inv.is_margin || 0) === 1);
+        setMarginExport(Number(inv.margin_export || 0) === 1);
         setOriginalInvoiceId(
           inv.original_invoice_id ? String(inv.original_invoice_id) : ""
         );
@@ -369,6 +373,8 @@ export function InvoiceForm({ mode, invoiceId }: Props) {
         vat_exemption_reason: vatExemption,
         original_invoice_id: originalInvoiceId ? Number(originalInvoiceId) : 0,
         location_id: Number(locationId) || 0,
+        is_margin: isMargin ? 1 : 0,
+        margin_export: marginExport ? 1 : 0,
         lines: payloadLines,
       };
       if (mode === "edit" && invoiceId) {
@@ -419,6 +425,10 @@ export function InvoiceForm({ mode, invoiceId }: Props) {
         selectedCp={selectedCp}
         setCpOpen={setCpOpen}
         setFormError={setFormError}
+        isMargin={isMargin}
+        setIsMargin={setIsMargin}
+        marginExport={marginExport}
+        setMarginExport={setMarginExport}
       />
       <InvoiceFormLines
         t={t}

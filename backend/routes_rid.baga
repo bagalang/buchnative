@@ -356,3 +356,12 @@ fn RID_ATT_DOWNLOAD() -> i64 { return 414 }
 fn RID_ATT_DELETE() -> i64 { return 415 }
 fn RID_INVOICES_PAY() -> i64 { return 416 }
 fn RID_INVOICES_UNPAY() -> i64 { return 417 }
+fn RID_VATOPS_CODES() -> i64 { return 430 }
+fn RID_VATOPS_INDEX() -> i64 { return 431 }
+fn RID_VATOPS_CREATE() -> i64 { return 432 }
+fn RID_VATOPS_UPDATE() -> i64 { return 433 }
+fn RID_VATOPS_DELETE() -> i64 { return 434 }
+fn RID_MARGIN_LIST() -> i64 { return 435 }
+fn RID_MARGIN_PREVIEW() -> i64 { return 436 }
+fn RID_MARGIN_CREATE() -> i64 { return 437 }
+fn RID_MARGIN_DELETE() -> i64 { return 438 }

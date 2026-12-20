@@ -3,6 +3,7 @@ import "../models/invoice.baga"
 import "../models/doc_type.baga"
 import "../models/bank_account.baga"
 import "acl.baga"
+import "active_company.baga"
 import "txn.baga"
 import "fmrbaga/app.baga"
 import "fmrbaga/ctx.baga"
@@ -219,6 +220,22 @@ fn act_invoices_update(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
         }
         vec_push(cols, "bank_account_id")
         vec_push(vals, int_to_str(bank.num))
+    }
+    let imu = jreq_i64(b.doc, b.root, "is_margin")
+    if imu.present == 1 {
+        if imu.ok == 0 {
+            return act_422_field(dbu, "is_margin", imu)
+        }
+        vec_push(cols, "is_margin")
+        vec_push(vals, int_to_str(imu.num))
+    }
+    let meu = jreq_i64(b.doc, b.root, "margin_export")
+    if meu.present == 1 {
+        if meu.ok == 0 {
+            return act_422_field(dbu, "margin_export", meu)
+        }
+        vec_push(cols, "margin_export")
+        vec_push(vals, int_to_str(meu.num))
     }
     let lines_node = json_get(b.doc, b.root, "lines")
     let mut has_lines: i64 = 0
