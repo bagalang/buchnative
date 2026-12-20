@@ -1,0 +1,232 @@
+// actions/extra_misc.baga — съвместими маршрути: изход, потвърждение на
+// имейл, превод на артикули (Mistral), одит история, SAF-T преглед.
+
+import "../models/audit.baga"
+import "../models/company.baga"
+import "../models/account.baga"
+import "../models/counterpart.baga"
+import "../models/invoice.baga"
+import "../models/journal.baga"
+import "audit.baga"
+import "acl.baga"
+import "active_company.baga"
+import "mistral.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/action.baga"
+import "fmrbaga/jsonx.baga"
+import "ormbaga/orm.baga"
+import "std/json/json.baga"
+import "std/str/str.baga"
+
+fn act_auth_logout(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let mut o = jobj_new()
+    o = jobj_bool(o, "ok", 1)
+    return act_ok(db, o)
+}
+
+fn act_auth_confirm_email(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let body = jbody_parse_str(fmr_body(ctx))
+    if body.ok == 0 {
+        return act_err(db, 400, body.err)
+    }
+    let b = jbody_require_object(body)
+    if b.ok == 0 {
+        return act_err(db, 400, b.err)
+    }
+    let token = str_trim(jopt_str(b.doc, b.root, "token", "").val)
+    if token == "" {
+        return act_err(db, 422, "Невалиден или липсващ токен")
+    }
+    // Buchnative регистрацията е незабавна (без pending имейл токени).
+    return act_err(db, 422, "Невалиден или изтекъл токен. Заявете нов линк.")
+}
+
+fn act_auth_resend_confirmation(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let body = jbody_parse_str(fmr_body(ctx))
+    if body.ok == 0 {
+        return act_err(db, 400, body.err)
+    }
+    let b = jbody_require_object(body)
+    if b.ok == 0 {
+        return act_err(db, 400, b.err)
+    }
+    let email = str_trim(jopt_str(b.doc, b.root, "email", "").val)
+    if email == "" {
+        return act_err(db, 422, "Email е задължителен")
+    }
+    let mut o = jobj_new()
+    o = jobj_i64(o, "ok", 1)
+    o = jobj_str(o, "message", "Ако има непотвърдена регистрация с този email, ще получите линк.")
+    return act_ok(db, o)
+}
+
+fn act_audit_entity_history(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let auth = act_require_perm(ctx, db, "accounting:read")?
+    if auth.ok == 0 {
+        return auth.out
+    }
+    if orm_ok_db(db) == 0 {
+        return act_err(db, 503, "database unavailable")
+    }
+    let ac = active_company_id(db, auth.ctx.user_sub)?
+    if ac.id <= 0 {
+        return act_err(ac.db, 422, "няма избрана активна фирма")
+    }
+    let et = str_trim(fmr_param(ctx, "entity_type"))
+    let eid = fmr_param_i64(ctx, "entity_id")
+    let q = audit_by_company(ac.db, ac.id, "2000-01-01", "2100-01-01", et, eid, 0, 0)?
+    if orm_ok_q(q) == 0 {
+        return act_err(orm_db_q(q), 500, orm_err_q(q))
+    }
+    let mut arr = jarr_new()
+    let mut i = orm_nrows(q) - 1
+    let mut n: i64 = 0
+    while i >= 0 {
+        arr = jarr_obj(arr, audit_to_json(q, i))
+        n = n + 1
+        i = i - 1
+    }
+    let mut o = jobj_new()
+    o = jobj_raw(o, "items", jarr_encode(arr))
+    o = jobj_i64(o, "count", n)
+    return act_ok(orm_db_q(q), o)
+}
+
+fn plan_translate_clean(s: str) -> str {
+    let mut t = str_trim(s)
+    if len(t) >= 2 && char_at(t, 0) == 34 && char_at(t, len(t) - 1) == 34 {
+        t = str_trim(substr(t, 1, len(t) - 1))
+    }
+    return t
+}
+
+fn act_products_translate(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Random {
+    let auth = act_require_auth(ctx, db)
+    if auth.ok == 0 {
+        return auth.out
+    }
+    let body = jbody_parse_str(fmr_body(ctx))
+    if body.ok == 0 {
+        return act_err(db, 400, body.err)
+    }
+    let b = jbody_require_object(body)
+    if b.ok == 0 {
+        return act_err(db, 400, b.err)
+    }
+    let text = str_trim(jopt_str(b.doc, b.root, "text", "").val)
+    if text == "" {
+        return act_err(db, 422, "текстът е празен")
+    }
+    let mk = company_mistral_key(db, auth.ctx.user_sub)?
+    if mk.key == "" {
+        return act_err(mk.db, 422, "няма Mistral API ключ в настройките на фирмата")
+    }
+    let mut sys = jobj_new()
+    sys = jobj_str(sys, "role", "system")
+    sys = jobj_str(sys, "content", "Translate Bulgarian product or service names to English. Return only the English translation, without quotes or explanation.")
+    let mut usr = jobj_new()
+    usr = jobj_str(usr, "role", "user")
+    usr = jobj_str(usr, "content", text)
+    let mut msgs = jarr_new()
+    msgs = jarr_obj(msgs, sys)
+    msgs = jarr_obj(msgs, usr)
+    let mut req = jobj_new()
+    req = jobj_str(req, "model", "mistral-small-2603")
+    req = jobj_raw(req, "temperature", "0.1")
+    req = jobj_i64(req, "max_tokens", 200)
+    req = jobj_arr(req, "messages", msgs)
+    let headers: Map<str, str> = map_new()
+    map_set(headers, "authorization", concat("Bearer ", mk.key))
+    map_set(headers, "content-type", "application/json")
+    map_set(headers, "user-agent", "buchnative/0.1")
+    let anchor = mistral_anchor_der()?
+    let resp = http_request_anchor("POST", mistral_chat_url(), headers, jobj_encode(req), 30, anchor)?
+    if resp.ok == 0 {
+        return act_err(mk.db, 502, "Mistral е недостъпен (мрежова грешка)")
+    }
+    if resp.status != 200 {
+        return act_err(mk.db, 502, concat("Mistral върна статус ", int_to_str(resp.status)))
+    }
+    let out_text = plan_translate_clean(mistral_chat_content(resp.body))
+    let mut o = jobj_new()
+    o = jobj_str(o, "text", out_text)
+    return act_ok(mk.db, o)
+}
+
+fn act_saft_preview(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let auth = act_require_auth(ctx, db)
+    if auth.ok == 0 {
+        return auth.out
+    }
+    if orm_ok_db(db) == 0 {
+        return act_err(db, 503, "database unavailable")
+    }
+    let ac = active_company_id(db, auth.ctx.user_sub)?
+    if ac.id <= 0 {
+        return act_err(ac.db, 422, "няма активна фирма за експорт")
+    }
+    let cq = company_find(ac.db, ac.id)?
+    if orm_ok_q(cq) == 0 || orm_nrows(cq) < 1 {
+        return act_err(orm_db_q(cq), 422, "няма фирма за експорт")
+    }
+    let mut mode = fmr_query(ctx, "mode")
+    if mode != "annual" && mode != "ondemand" {
+        mode = "monthly"
+    }
+    let mut errors = jarr_new()
+    let name = str_trim(orm_cell_by(cq, 0, "name"))
+    let eik = str_trim(orm_cell_by(cq, 0, "eik"))
+    let mut cur = orm_cell_by(cq, 0, "currency")
+    if cur == "" {
+        cur = "BGN"
+    }
+    if name == "" {
+        let mut e = jobj_new()
+        e = jobj_str(e, "code", "header.Company.Name")
+        e = jobj_str(e, "message", "липсва име на фирмата")
+        errors = jarr_obj(errors, e)
+    }
+    if eik == "" {
+        let mut e = jobj_new()
+        e = jobj_str(e, "code", "header.Company.RegistrationNumber")
+        e = jobj_str(e, "message", "липсва ЕИК")
+        errors = jarr_obj(errors, e)
+    }
+    let aq = account_all(orm_db_q(cq))?
+    let acct_count = orm_nrows(aq)
+    if acct_count == 0 {
+        let mut e = jobj_new()
+        e = jobj_str(e, "code", "master.accounts")
+        e = jobj_str(e, "message", "MasterFiles няма сметки")
+        errors = jarr_obj(errors, e)
+    }
+    let cpq = kv_where_star(orm_db_q(cq), "counterparts", "company_id", int_to_str(ac.id))?
+    let iq = kv_where_star(orm_db_q(cq), "invoices", "company_id", int_to_str(ac.id))?
+    let jq = kv_where_star(orm_db_q(cq), "journal_entries", "company_id", int_to_str(ac.id))?
+    let mut warnings = jarr_new()
+    if orm_ok_q(cpq) == 1 && orm_nrows(cpq) == 0 {
+        let mut w = jobj_new()
+        w = jobj_str(w, "code", "master.parties")
+        w = jobj_str(w, "message", "няма контрагенти (Customers/Suppliers) в MasterFiles")
+        warnings = jarr_obj(warnings, w)
+    }
+    let mut counts = jobj_new()
+    counts = jobj_i64(counts, "accounts", acct_count)
+    counts = jobj_i64(counts, "counterparts", orm_nrows(cpq))
+    counts = jobj_i64(counts, "invoices", orm_nrows(iq))
+    counts = jobj_i64(counts, "journal_entries", orm_nrows(jq))
+    let mut valid: i64 = 1
+    if vec_len(errors.items) > 0 {
+        valid = 0
+    }
+    let mut v = jobj_new()
+    v = jobj_bool(v, "valid", valid)
+    v = jobj_raw(v, "errors", jarr_encode(errors))
+    v = jobj_raw(v, "warnings", jarr_encode(warnings))
+    v = jobj_obj(v, "counts", counts)
+    v = jobj_str(v, "mode", mode)
+    let mut o = jobj_new()
+    o = jobj_obj(o, "validation", v)
+    return act_ok(orm_db_q(cq), o)
+}

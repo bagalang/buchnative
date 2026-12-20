@@ -1,0 +1,453 @@
+// actions/company_archive.baga — архив на фирма (ZIP: manifest.json + data.json
+// с редовете по фирмата) и импорт в нова фирма с remap на ID-тата.
+
+import "../models/company.baga"
+import "../models/user.baga"
+import "acl.baga"
+import "payroll_util.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/action.baga"
+import "fmrbaga/jsonx.baga"
+import "ormbaga/orm.baga"
+import "httpdbaga/http.baga"
+import "zipbaga/archive.baga"
+import "std/json/json.baga"
+import "std/str/str.baga"
+import "std/bytes/bytes.baga"
+import "../models/kvtime.baga"
+
+fn ca_tables() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "counterparts")
+    vec_push(v, "products")
+    vec_push(v, "bank_accounts")
+    vec_push(v, "company_locations")
+    vec_push(v, "fixed_asset_categories")
+    vec_push(v, "fixed_assets")
+    vec_push(v, "recipes")
+    vec_push(v, "production_orders")
+    vec_push(v, "invoices")
+    vec_push(v, "journal_entries")
+    vec_push(v, "material_issues")
+    vec_push(v, "internal_docs")
+    vec_push(v, "kits")
+    vec_push(v, "production_receipts")
+    vec_push(v, "production_cards")
+    vec_push(v, "contracts")
+    vec_push(v, "contract_annexes")
+    vec_push(v, "contract_schedule_items")
+    vec_push(v, "contract_invoices")
+    vec_push(v, "margin_protocols")
+    vec_push(v, "oss_reports")
+    vec_push(v, "oss_declarations")
+    vec_push(v, "oss_vat_rates")
+    vec_push(v, "vat_operations")
+    vec_push(v, "payroll_employees")
+    vec_push(v, "payroll_positions")
+    vec_push(v, "payroll_runs")
+    vec_push(v, "payroll_absences")
+    vec_push(v, "payroll_adjustments")
+    vec_push(v, "payroll_pay_items")
+    vec_push(v, "payroll_garnishments")
+    vec_push(v, "attachments")
+    return v
+}
+
+fn ca_children_tables() -> Vec<str> {
+    let v: Vec<str> = vec_new()
+    vec_push(v, "recipe_lines|recipes|recipe_id")
+    vec_push(v, "production_order_lines|production_orders|order_id")
+    vec_push(v, "invoice_lines|invoices|invoice_id")
+    vec_push(v, "journal_lines|journal_entries|entry_id")
+    vec_push(v, "material_issue_lines|material_issues|doc_id")
+    vec_push(v, "internal_doc_lines|internal_docs|doc_id")
+    vec_push(v, "kit_lines|kits|kit_id")
+    vec_push(v, "production_receipt_lines|production_receipts|doc_id")
+    vec_push(v, "production_receipt_allocations|production_receipts|doc_id")
+    vec_push(v, "production_card_products|production_cards|card_id")
+    vec_push(v, "inventory_lots|products|product_id")
+    vec_push(v, "fixed_asset_events|fixed_assets|asset_id")
+    vec_push(v, "margin_protocol_lines|margin_protocols|protocol_id")
+    vec_push(v, "oss_report_lines|oss_reports|report_id")
+    return v
+}
+
+fn ca_is_super(ctx: FmrCtx, db: OrmDb) -> i64 !IO !Net {
+    let auth = act_require_auth(ctx, db)
+    if auth.ok == 0 {
+        return 0
+    }
+    let uq = user_by_email(db, auth.ctx.user_sub)?
+    if orm_ok_q(uq) == 1 && orm_nrows(uq) > 0 && orm_cell_by_i64(uq, 0, "is_super_admin") == 1 {
+        return 1
+    }
+    return 0
+}
+
+fn ca_file_resp(db: OrmDb, data: bytes, mime: str, filename: str) -> FmrOut {
+    let mut r = http_response_bytes(200, data)
+    r = http_set_header(r, "Content-Type", mime)
+    r = http_set_header(r, "Content-Disposition", concat(concat("attachment; filename=\"", filename), "\""))
+    return fmr_out(r, db)
+}
+
+fn ca_ts_slug() -> str !Time {
+    let now = kv_now_iso()?
+    let mut out = ""
+    let mut i: i64 = 0
+    while i < len(now) && i < 19 {
+        let c = char_at(now, i)
+        if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) {
+            out = concat(out, substr(now, i, i + 1))
+        } else {
+            out = concat(out, "_")
+        }
+        i = i + 1
+    }
+    if out == "" {
+        return "now"
+    }
+    return out
+}
+
+fn act_company_archive(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    if ca_is_super(ctx, db) == 0 {
+        return act_err(db, 403, "изисква се супер администратор")
+    }
+    let cid = fmr_param_i64(ctx, "id")
+    let cq = company_find(db, cid)?
+    if orm_ok_q(cq) == 0 || orm_nrows(cq) < 1 {
+        return act_404(orm_db_q(cq), "фирмата не съществува")
+    }
+    let mut d = orm_db_q(cq)
+    let co_name = orm_cell_by(cq, 0, "name")
+    let co_eik = orm_cell_by(cq, 0, "eik")
+    let co_vat = orm_cell_by(cq, 0, "vat_number")
+    let raw_company = kv_get(d, kv_key_row(company_table(), cid))?
+    let mut tables_json = "{"
+    let mut first_table: i64 = 1
+    let mut manifest_tables = jobj_new()
+    let mut total_att: i64 = 0
+    let tlist = ca_tables()
+    let mut ti: i64 = 0
+    while ti < vec_len(tlist) {
+        let t = vec_get(tlist, ti)
+        if first_table == 0 {
+            tables_json = concat(tables_json, ",")
+        }
+        first_table = 0
+        tables_json = concat(tables_json, json_escape(t))
+        tables_json = concat(tables_json, ":[")
+        let ids = kv_ix_ids(d, t, "company_id", int_to_str(cid))?
+        let mut first_row: i64 = 1
+        let mut rcount: i64 = 0
+        let mut ri: i64 = 0
+        while ri < vec_len(ids) {
+            let raw = kv_get(d, kv_key_row(t, parse_int(vec_get(ids, ri))))?
+            if raw != "" {
+                if first_row == 0 {
+                    tables_json = concat(tables_json, ",")
+                }
+                first_row = 0
+                tables_json = concat(tables_json, raw)
+                rcount = rcount + 1
+            }
+            ri = ri + 1
+        }
+        tables_json = concat(tables_json, "]")
+        manifest_tables = jobj_i64(manifest_tables, t, rcount)
+        if t == "attachments" {
+            total_att = rcount
+        }
+        ti = ti + 1
+    }
+    let ch = ca_children_tables()
+    let mut ci: i64 = 0
+    while ci < vec_len(ch) {
+        let cspec = vec_get(ch, ci)
+        let parts = str_split(cspec, "|")
+        let t = vec_get(parts, 0)
+        let parent = vec_get(parts, 1)
+        let fk = vec_get(parts, 2)
+        if first_table == 0 {
+            tables_json = concat(tables_json, ",")
+        }
+        first_table = 0
+        tables_json = concat(tables_json, json_escape(t))
+        tables_json = concat(tables_json, ":[")
+        let pids = kv_ix_ids(d, parent, "company_id", int_to_str(cid))?
+        let mut first_row: i64 = 1
+        let mut rcount: i64 = 0
+        let mut pi: i64 = 0
+        while pi < vec_len(pids) {
+            let cids = kv_ix_ids(d, t, fk, vec_get(pids, pi))?
+            let mut ri: i64 = 0
+            while ri < vec_len(cids) {
+                let raw = kv_get(d, kv_key_row(t, parse_int(vec_get(cids, ri))))?
+                if raw != "" {
+                    if first_row == 0 {
+                        tables_json = concat(tables_json, ",")
+                    }
+                    first_row = 0
+                    tables_json = concat(tables_json, raw)
+                    rcount = rcount + 1
+                }
+                ri = ri + 1
+            }
+            pi = pi + 1
+        }
+        tables_json = concat(tables_json, "]")
+        manifest_tables = jobj_i64(manifest_tables, t, rcount)
+        ci = ci + 1
+    }
+    tables_json = concat(tables_json, "}")
+    let mut data = "{\"format\":\"buchnative-company-archive-v1\",\"companies\":["
+    data = concat(data, raw_company)
+    data = concat(data, "],\"tables\":")
+    data = concat(data, tables_json)
+    data = concat(data, "}")
+    let mut mco = jobj_new()
+    mco = jobj_i64(mco, "id", cid)
+    mco = jobj_str(mco, "name", co_name)
+    mco = jobj_str(mco, "eik", co_eik)
+    mco = jobj_str(mco, "vat_number", co_vat)
+    let mut manifest = jobj_new()
+    manifest = jobj_str(manifest, "format", "buchnative-company-archive-v1")
+    manifest = jobj_str(manifest, "generated_at", kv_now_iso()?)
+    manifest = jobj_obj(manifest, "company", mco)
+    manifest = jobj_obj(manifest, "tables", manifest_tables)
+    manifest = jobj_i64(manifest, "attachments", total_att)
+    let names: Vec<str> = vec_new()
+    let parts: Vec<bytes> = vec_new()
+    vec_push(names, "manifest.json")
+    vec_push(parts, bytes_of_str(jobj_encode(manifest)))
+    vec_push(names, "data.json")
+    vec_push(parts, bytes_of_str(data))
+    let z = zip_write_store(names, parts)
+    let mut slug = co_eik
+    if slug == "" {
+        slug = int_to_str(cid)
+    }
+    let fname = concat("firma_", concat(slug, concat("_", concat(ca_ts_slug()?, ".zip"))))
+    return ca_file_resp(d, z, "application/zip", fname)
+}
+
+fn ca_ref_table(col: str) -> str {
+    if col == "counterpart_id" { return "counterparts" }
+    if col == "product_id" || col == "output_product_id" { return "products" }
+    if col == "invoice_id" || col == "original_invoice_id" || col == "sale_invoice_id" { return "invoices" }
+    if col == "invoice_line_id" { return "invoice_lines" }
+    if col == "entry_id" || col == "journal_entry_id" { return "journal_entries" }
+    if col == "order_id" { return "production_orders" }
+    if col == "recipe_id" { return "recipes" }
+    if col == "card_id" { return "production_cards" }
+    if col == "kit_id" { return "kits" }
+    if col == "protocol_id" { return "margin_protocols" }
+    if col == "report_id" || col == "correction_of_id" { return "oss_reports" }
+    if col == "asset_id" { return "fixed_assets" }
+    if col == "category_id" { return "fixed_asset_categories" }
+    if col == "bank_account_id" { return "bank_accounts" }
+    if col == "location_id" || col == "from_location_id" || col == "to_location_id" { return "company_locations" }
+    if col == "contract_id" { return "contracts" }
+    if col == "schedule_item_id" { return "contract_schedule_items" }
+    return ""
+}
+
+fn ca_new_id(m: Map<str, i64>, table: str, old_id: str) -> i64 {
+    let key = concat(table, concat(":", old_id))
+    if map_has(m, key) == 1 {
+        return map_get(m, key)
+    }
+    return 0
+}
+
+fn ca_import_table(db: OrmDb, table: str, rows_node: i64, d: JsonDoc, cid: i64, maps: Map<str, i64>) -> Vec<i64> !IO !Net {
+    let out: Vec<i64> = vec_new()
+    if rows_node < 0 || json_tag(d, rows_node) != 5 {
+        return out
+    }
+    let n = json_count(d, rows_node)
+    let mut rows_ok: i64 = 0
+    let mut i: i64 = 0
+    while i < n {
+        let row = json_at(d, rows_node, i)
+        if json_tag(d, row) == 6 {
+            let mut old_id = ""
+            let nid = json_get(d, row, "id")
+            if nid >= 0 {
+                if json_tag(d, nid) == 4 {
+                    old_id = json_str(d, nid)
+                } else {
+                    old_id = json_serialize(d, nid)
+                }
+            }
+            let cols: Vec<str> = vec_new()
+            let vals: Vec<str> = vec_new()
+            let nulls: Vec<i64> = vec_new()
+            let ncols = json_count(d, row)
+            let mut c: i64 = 0
+            while c < ncols {
+                let key = json_key(d, row, c)
+                let vn = json_val(d, row, c)
+                if key != "id" {
+                    vec_push(cols, key)
+                    let tv = json_tag(d, vn)
+                    if tv == 0 {
+                        vec_push(vals, "")
+                        vec_push(nulls, 1)
+                    } else {
+                        let mut sval = json_serialize(d, vn)
+                        if tv == 4 {
+                            sval = json_str(d, vn)
+                        }
+                        if key == "company_id" {
+                            sval = int_to_str(cid)
+                        } else {
+                            let rt = ca_ref_table(key)
+                            if rt != "" {
+                                let new_id = ca_new_id(maps, rt, sval)
+                                if new_id > 0 {
+                                    sval = int_to_str(new_id)
+                                }
+                            }
+                        }
+                        vec_push(vals, sval)
+                        vec_push(nulls, 0)
+                    }
+                }
+                c = c + 1
+            }
+            if vec_len(cols) > 0 {
+                let ins = kv_insert(db, table, cols, vals, nulls)?
+                if orm_ok_q(ins) == 1 && orm_nrows(ins) > 0 {
+                    let new_id = orm_cell_by_i64(ins, 0, "id")
+                    if old_id != "" {
+                        map_set(maps, concat(table, concat(":", old_id)), new_id)
+                    }
+                    vec_push(out, new_id)
+                    rows_ok = rows_ok + 1
+                }
+            }
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn act_company_import_archive(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    if ca_is_super(ctx, db) == 0 {
+        return act_err(db, 403, "изисква се супер администратор")
+    }
+    let body = jbody_parse_str(fmr_body(ctx))
+    if body.ok == 0 {
+        return act_err(db, 400, body.err)
+    }
+    let b = jbody_require_object(body)
+    if b.ok == 0 {
+        return act_err(db, 400, b.err)
+    }
+    let b64 = str_trim(jopt_str(b.doc, b.root, "content_base64", "").val)
+    if b64 == "" {
+        return act_err(db, 422, "липсва content_base64")
+    }
+    let v = base64_decode(b64)
+    let mut zb = bytes_new(0)
+    let mut vi: i64 = 0
+    while vi < vec_len(v) {
+        zb = bytes_push(zb, vec_get(v, vi))
+        vi = vi + 1
+    }
+    let za = zip_open_bytes(zb)
+    if za.ok == 0 {
+        return act_err(db, 422, "невалиден ZIP архив")
+    }
+    let part = zip_read(za, "data.json")
+    if part.ok == 0 {
+        return act_err(db, 422, "архивът няма data.json")
+    }
+    let data_text = str_of_bytes(part.data)
+    let jd = json_parse(data_text)
+    let jr = json_root(jd)
+    if json_tag(jd, jr) != 6 {
+        return act_err(db, 422, "data.json не е обект")
+    }
+    // нова фирма от source company
+    let mut co_name = "Фирма (импорт)"
+    let mut co_eik = ""
+    let mut co_vat = ""
+    let cn = json_get(jd, jr, "companies")
+    if cn >= 0 && json_tag(jd, cn) == 5 && json_count(jd, cn) > 0 {
+        let src = json_at(jd, cn, 0)
+        let nm = json_get(jd, src, "name")
+        if nm >= 0 && json_tag(jd, nm) == 4 {
+            co_name = concat(json_str(jd, nm), " (импорт)")
+        }
+        let ek = json_get(jd, src, "eik")
+        if ek >= 0 && json_tag(jd, ek) == 4 {
+            co_eik = json_str(jd, ek)
+        }
+        let vn = json_get(jd, src, "vat_number")
+        if vn >= 0 && json_tag(jd, vn) == 4 {
+            co_vat = json_str(jd, vn)
+        }
+    }
+    let ce = company_create(db, co_name, co_eik, co_vat, 0, "monthly", "EUR", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "WAC", 1)?
+    if orm_ok(ce) == 0 {
+        return act_err(orm_db_exec(ce), 409, orm_err_exec(ce))
+    }
+    let mut d = orm_db_exec(ce)
+    let ca = company_all(d)?
+    if orm_ok_q(ca) == 0 || orm_nrows(ca) < 1 {
+        return act_err(orm_db_q(ca), 500, "фирмата не се създаде")
+    }
+    let new_cid = orm_cell_by_i64(ca, orm_nrows(ca) - 1, "id")
+    d = orm_db_q(ca)
+    let tables = json_get(jd, jr, "tables")
+    if tables < 0 || json_tag(jd, tables) != 6 {
+        return act_err(d, 422, "data.json няма tables")
+    }
+    let maps: Map<str, i64> = map_new()
+    let mut counts = jobj_new()
+    let mut total_att: i64 = 0
+    let tlist = ca_tables()
+    let mut ti: i64 = 0
+    while ti < vec_len(tlist) {
+        let t = vec_get(tlist, ti)
+        let rn = json_get(jd, tables, t)
+        let inserted = ca_import_table(d, t, rn, jd, new_cid, maps)?
+        let cq = company_find(d, new_cid)?
+        if orm_ok_q(cq) == 1 {
+            d = orm_db_q(cq)
+        }
+        counts = jobj_i64(counts, t, vec_len(inserted))
+        if t == "attachments" {
+            total_att = vec_len(inserted)
+        }
+        ti = ti + 1
+    }
+    let ch = ca_children_tables()
+    let mut ci: i64 = 0
+    while ci < vec_len(ch) {
+        let cspec = vec_get(ch, ci)
+        let parts = str_split(cspec, "|")
+        let t = vec_get(parts, 0)
+        let rn = json_get(jd, tables, t)
+        let inserted = ca_import_table(d, t, rn, jd, new_cid, maps)?
+        let cq = company_find(d, new_cid)?
+        if orm_ok_q(cq) == 1 {
+            d = orm_db_q(cq)
+        }
+        ci = ci + 1
+    }
+    let cq2 = company_find(d, new_cid)?
+    let mut co = jobj_new()
+    if orm_ok_q(cq2) == 1 && orm_nrows(cq2) > 0 {
+        co = company_to_json(cq2, 0)
+    }
+    let mut o = jobj_new()
+    o = jobj_obj(o, "company", co)
+    o = jobj_obj(o, "counts", counts)
+    o = jobj_i64(o, "attachments", total_att)
+    return act_ok(d, o)
+}

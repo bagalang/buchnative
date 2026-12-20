@@ -1,0 +1,191 @@
+// actions/prod_pdf.baga — PDF на производствени документи (поръчка, карта,
+// ръчен приход, комплект) през reportbaga (HTML → PDF).
+
+import "../models/production.baga"
+import "../models/product.baga"
+import "prod_receipts.baga"
+import "prod_kits.baga"
+import "prod_cards.baga"
+import "payroll_util.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/action.baga"
+import "fmrbaga/jsonx.baga"
+import "ormbaga/orm.baga"
+import "httpdbaga/http.baga"
+import "reportbaga/report.baga"
+import "std/str/str.baga"
+
+fn pp_esc(s: str) -> str {
+    let mut out = ""
+    let mut i: i64 = 0
+    while i < len(s) {
+        let ch = substr(s, i, i + 1)
+        if ch == "&" { out = concat(out, "&amp;") }
+        else { if ch == "<" { out = concat(out, "&lt;") } else { if ch == ">" { out = concat(out, "&gt;") } else { out = concat(out, ch) } } }
+        i = i + 1
+    }
+    return out
+}
+
+fn pp_file_resp(db: OrmDb, data: bytes, mime: str, fname: str) -> FmrOut {
+    let mut r = http_response_bytes(200, data)
+    r = http_set_header(r, "Content-Type", mime)
+    r = http_set_header(r, "Content-Disposition", concat(concat("attachment; filename=\"", fname), "\""))
+    return fmr_out(r, db)
+}
+
+fn pp_html(title: str, subtitle: str, headers: Vec<str>, rows: Vec<Vec<str>>, fname: str, db: OrmDb) -> FmrOut !IO !Net {
+    let mut html = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head><meta charset=\"utf-8\"/><title>"
+    html = concat(html, pp_esc(title))
+    html = concat(html, "</title></head><body>")
+    html = concat(html, concat("<h1>", concat(pp_esc(title), "</h1>")))
+    html = concat(html, concat("<p>", concat(pp_esc(subtitle), "</p>")))
+    html = concat(html, "<table><thead><tr>")
+    let mut hi: i64 = 0
+    while hi < vec_len(headers) {
+        html = concat(html, concat("<th>", concat(pp_esc(vec_get(headers, hi)), "</th>")))
+        hi = hi + 1
+    }
+    html = concat(html, "</tr></thead><tbody>")
+    let mut ri: i64 = 0
+    while ri < vec_len(rows) {
+        let row = vec_get(rows, ri)
+        html = concat(html, "<tr>")
+        let mut ci: i64 = 0
+        while ci < vec_len(row) {
+            html = concat(html, concat("<td>", concat(pp_esc(vec_get(row, ci)), "</td>")))
+            ci = ci + 1
+        }
+        html = concat(html, "</tr>")
+        ri = ri + 1
+    }
+    html = concat(html, "</tbody></table></body></html>")
+    let out = report_from_html_io(html, "pdf")?
+    if out.ok == 0 {
+        return act_err(db, 500, out.err)
+    }
+    return pp_file_resp(db, out.data, "application/pdf", fname)
+}
+
+fn act_pord_pdf(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 { return pc.out }
+    let id = fmr_param_i64(ctx, "id")
+    let q = pord_find(pc.db, id)?
+    if orm_ok_q(q) == 0 || orm_nrows(q) < 1 || orm_cell_by_i64(q, 0, "company_id") != pc.company_id {
+        return act_404(orm_db_q(q), "Поръчката не е намерена")
+    }
+    let headers: Vec<str> = vec_new()
+    vec_push(headers, "Артикул"); vec_push(headers, "Количество"); vec_push(headers, "Мярка"); vec_push(headers, "Ед. цена"); vec_push(headers, "Сума")
+    let rows: Vec<Vec<str>> = vec_new()
+    let lq = pline_by_order(orm_db_q(q), id)?
+    if orm_ok_q(lq) == 1 {
+        let mut i: i64 = 0
+        while i < orm_nrows(lq) {
+            let r: Vec<str> = vec_new()
+            vec_push(r, orm_cell_by(lq, i, "product_name"))
+            vec_push(r, orm_cell_by(lq, i, "quantity"))
+            vec_push(r, orm_cell_by(lq, i, "unit"))
+            vec_push(r, orm_cell_by(lq, i, "unit_cost"))
+            vec_push(r, orm_cell_by(lq, i, "amount"))
+            vec_push(rows, r)
+            i = i + 1
+        }
+    }
+    let number = orm_cell_by(q, 0, "number")
+    let sub = concat("Дата: ", concat(orm_cell_by(q, 0, "order_date"), concat(" · Статус: ", orm_cell_by(q, 0, "status"))))
+    return pp_html(concat("Производствена поръчка ", number), sub, headers, rows, concat("poruchka_", concat(number, ".pdf")), orm_db_q(q))
+}
+
+fn act_card_pdf(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 { return pc.out }
+    let id = fmr_param_i64(ctx, "id")
+    let q = kv_find_star(pc.db, "production_cards", id)?
+    if orm_ok_q(q) == 0 || orm_nrows(q) < 1 || orm_cell_by_i64(q, 0, "company_id") != pc.company_id {
+        return act_404(orm_db_q(q), "картата не е намерена")
+    }
+    let headers: Vec<str> = vec_new()
+    vec_push(headers, "Продукт"); vec_push(headers, "Количество"); vec_push(headers, "Коефициент"); vec_push(headers, "Ръчна сума"); vec_push(headers, "Стойност")
+    let rows: Vec<Vec<str>> = vec_new()
+    let lq = pcp_by_card(orm_db_q(q), id)?
+    if orm_ok_q(lq) == 1 {
+        let mut i: i64 = 0
+        while i < orm_nrows(lq) {
+            let pid = orm_cell_by_i64(lq, i, "product_id")
+            let mut nm = int_to_str(pid)
+            let pq = product_find(orm_db_q(lq), pid)?
+            if orm_ok_q(pq) == 1 && orm_nrows(pq) > 0 { nm = orm_cell_by(pq, 0, "name") }
+            let r: Vec<str> = vec_new()
+            vec_push(r, nm); vec_push(r, orm_cell_by(lq, i, "quantity")); vec_push(r, orm_cell_by(lq, i, "coefficient"))
+            vec_push(r, orm_cell_by(lq, i, "manual_amount")); vec_push(r, orm_cell_by(lq, i, "cost"))
+            vec_push(rows, r)
+            i = i + 1
+        }
+    }
+    let number = orm_cell_by(q, 0, "number")
+    let sub = concat("Месец: ", concat(orm_cell_by(q, 0, "month"), concat(" · Статус: ", orm_cell_by(q, 0, "status"))))
+    return pp_html(concat("Производствена карта ", number), sub, headers, rows, concat("karta_", concat(number, ".pdf")), orm_db_q(q))
+}
+
+fn act_receipt_pdf(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 { return pc.out }
+    let id = fmr_param_i64(ctx, "id")
+    let q = kv_find_star(pc.db, "production_receipts", id)?
+    if orm_ok_q(q) == 0 || orm_nrows(q) < 1 || orm_cell_by_i64(q, 0, "company_id") != pc.company_id {
+        return act_404(orm_db_q(q), "документът не е намерен")
+    }
+    let headers: Vec<str> = vec_new()
+    vec_push(headers, "Артикул"); vec_push(headers, "Продадено"); vec_push(headers, "Наличност"); vec_push(headers, "Произведено"); vec_push(headers, "Ед. цена"); vec_push(headers, "Сума")
+    let rows: Vec<Vec<str>> = vec_new()
+    let lq = pr_lines_by_doc(orm_db_q(q), id)?
+    if orm_ok_q(lq) == 1 {
+        let mut i: i64 = 0
+        while i < orm_nrows(lq) {
+            let pid = orm_cell_by_i64(lq, i, "product_id")
+            let mut nm = int_to_str(pid)
+            let pq = product_find(orm_db_q(lq), pid)?
+            if orm_ok_q(pq) == 1 && orm_nrows(pq) > 0 { nm = orm_cell_by(pq, 0, "name") }
+            let r: Vec<str> = vec_new()
+            vec_push(r, nm); vec_push(r, orm_cell_by(lq, i, "sold_quantity")); vec_push(r, orm_cell_by(lq, i, "ending_quantity"))
+            vec_push(r, orm_cell_by(lq, i, "quantity")); vec_push(r, orm_cell_by(lq, i, "unit_cost")); vec_push(r, orm_cell_by(lq, i, "amount"))
+            vec_push(rows, r)
+            i = i + 1
+        }
+    }
+    let number = orm_cell_by(q, 0, "number")
+    let sub = concat("Месец: ", concat(orm_cell_by(q, 0, "month"), concat(" · Статус: ", orm_cell_by(q, 0, "status"))))
+    return pp_html(concat("Ръчен приход на продукция ", number), sub, headers, rows, concat("prihod_", concat(number, ".pdf")), orm_db_q(q))
+}
+
+fn act_kit_pdf(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 { return pc.out }
+    let id = fmr_param_i64(ctx, "id")
+    let q = kv_find_star(pc.db, "kits", id)?
+    if orm_ok_q(q) == 0 || orm_nrows(q) < 1 || orm_cell_by_i64(q, 0, "company_id") != pc.company_id {
+        return act_404(orm_db_q(q), "комплектът не е намерен")
+    }
+    let headers: Vec<str> = vec_new()
+    vec_push(headers, "Артикул"); vec_push(headers, "Количество"); vec_push(headers, "Стойност")
+    let rows: Vec<Vec<str>> = vec_new()
+    let lq = kit_lines_q(orm_db_q(q), id)?
+    if orm_ok_q(lq) == 1 {
+        let mut i: i64 = 0
+        while i < orm_nrows(lq) {
+            let pid = orm_cell_by_i64(lq, i, "product_id")
+            let mut nm = int_to_str(pid)
+            let pq = product_find(orm_db_q(lq), pid)?
+            if orm_ok_q(pq) == 1 && orm_nrows(pq) > 0 { nm = orm_cell_by(pq, 0, "name") }
+            let r: Vec<str> = vec_new()
+            vec_push(r, nm); vec_push(r, orm_cell_by(lq, i, "quantity")); vec_push(r, orm_cell_by(lq, i, "amount"))
+            vec_push(rows, r)
+            i = i + 1
+        }
+    }
+    let number = orm_cell_by(q, 0, "number")
+    let sub = concat("Дата: ", concat(orm_cell_by(q, 0, "doc_date"), concat(" · Статус: ", orm_cell_by(q, 0, "status"))))
+    return pp_html(concat("Комплектоване ", number), sub, headers, rows, concat("komplekt_", concat(number, ".pdf")), orm_db_q(q))
+}

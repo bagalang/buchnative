@@ -77,6 +77,8 @@ import "routes_payroll.baga"
 import "routes_contracts.baga"
 import "routes_vat_ext.baga"
 import "routes_oss.baga"
+import "routes_ext.baga"
+import "routes_prod_ext.baga"
 
 
 
@@ -301,6 +303,8 @@ fn fmr_build_app() -> FmrApp !IO {
     app = fmr_register_contracts(app)
     app = fmr_register_vat_ext(app)
     app = fmr_register_oss(app)
+    app = fmr_register_ext(app)
+    app = fmr_register_prod_ext(app)
     return app
 }
 
@@ -551,6 +555,14 @@ fn fmr_dispatch(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Random !Time {
     let od = fmr_dispatch_oss(id, ctx, db)?
     if od.handled == 1 {
         return od.out
+    }
+    let ed = fmr_dispatch_ext(id, ctx, db)?
+    if ed.handled == 1 {
+        return ed.out
+    }
+    let prd = fmr_dispatch_prod_ext(id, ctx, db)?
+    if prd.handled == 1 {
+        return prd.out
     }
     let pd = fmr_dispatch_payroll(id, ctx, db)?
     if pd.handled == 1 {

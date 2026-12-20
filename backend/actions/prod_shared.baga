@@ -1,0 +1,204 @@
+// actions/prod_shared.baga — общи помощници за производствените документи:
+// месечни дати/пари/количества и прегледът на ръчен приход на продукция.
+
+import "../models/invoice.baga"
+import "../models/product.baga"
+import "payroll_util.baga"
+import "fmrbaga/jsonx.baga"
+import "ormbaga/orm.baga"
+import "std/str/str.baga"
+import "bagadecimal/src/decimal.baga"
+
+fn pr_month_ok(m: str) -> i64 {
+    if len(m) != 7 || char_at(m, 4) != 45 { return 0 }
+    let y = parse_int(substr(m, 0, 4))
+    let mo = parse_int(substr(m, 5, 7))
+    if y < 2000 || y > 2100 || mo < 1 || mo > 12 { return 0 }
+    return 1
+}
+
+fn pr_last_day(month: str) -> str {
+    let y = parse_int(substr(month, 0, 4))
+    let m = parse_int(substr(month, 5, 7))
+    return pay_ymd_iso(y, m, pay_days_in_month(y, m))
+}
+
+fn pr_cents(s: str) -> i64 {
+    let p = dec_parse(str_replace(str_trim(s), ",", "."))
+    if p.ok == 0 { return 0 }
+    let m = dec_mul(p.value, dec_from_i64(100))
+    if m.ok == 0 { return 0 }
+    let r = dec_round_dp(m.value, 0)
+    if r.ok == 0 { return 0 }
+    let mut t = dec_to_string(r.value)
+    let dot = str_find(t, ".")
+    if dot >= 0 { t = substr(t, 0, dot) }
+    return parse_int(t)
+}
+
+fn pr_money(c: i64) -> str {
+    let mut neg = 0
+    let mut v = c
+    if v < 0 { neg = 1; v = 0 - v }
+    let mut s = concat(int_to_str(v / 100), ".")
+    if v % 100 < 10 { s = concat(s, "0") }
+    s = concat(s, int_to_str(v % 100))
+    if neg == 1 { return concat("-", s) }
+    return s
+}
+
+fn pr_qty(c: i64) -> str {
+    if c % 100 == 0 { return int_to_str(c / 100) }
+    let mut s = concat(int_to_str(c / 100), ".")
+    if c % 100 < 10 { s = concat(s, "0") }
+    return concat(s, int_to_str(c % 100))
+}
+
+
+fn pr_sold_map(db: OrmDb, cid: i64, month: str) -> Map<i64, i64> !IO !Net {
+    let qty: Map<i64, i64> = map_new()
+    let iq = kv_where_star(db, "invoices", "company_id", int_to_str(cid))?
+    if orm_ok_q(iq) == 0 { return qty }
+    let mut i: i64 = 0
+    while i < orm_nrows(iq) {
+        let issue = orm_cell_by(iq, i, "issue_date")
+        let mut in_m: i64 = 0
+        if len(issue) >= 7 && substr(issue, 0, 7) == month { in_m = 1 }
+        if orm_cell_by(iq, i, "direction") == "out" && orm_cell_by(iq, i, "status") == "posted" && in_m == 1 {
+            let iid = orm_cell_by_i64(iq, i, "id")
+            let lq = invoice_lines_by_invoice(orm_db_q(iq), iid)?
+            if orm_ok_q(lq) == 1 {
+                let mut j: i64 = 0
+                while j < orm_nrows(lq) {
+                    let pid = orm_cell_by_i64(lq, j, "product_id")
+                    if pid > 0 {
+                        let qv = pr_cents(orm_cell_by(lq, j, "quantity"))
+                        if map_has(qty, pid) == 1 {
+                            map_set(qty, pid, map_get(qty, pid) + qv)
+                        } else {
+                            map_set(qty, pid, qv)
+                        }
+                    }
+                    j = j + 1
+                }
+            }
+        }
+        i = i + 1
+    }
+    return qty
+}
+
+fn pr_preview_json(db: OrmDb, cid: i64, month: str) -> JObj !IO !Net {
+    let sold = pr_sold_map(db, cid, month)?
+    // стойност на продаденото (приблизително по себестойност от артикула)
+    let keys: Vec<i64> = vec_new()
+    let pids = sold
+    let mut total_exp_c: i64 = 0
+    let mut i: i64 = 0
+    // събираме ключовете чрез обход на продажбите (повторно)
+    let iq = kv_where_star(db, "invoices", "company_id", int_to_str(cid))?
+    if orm_ok_q(iq) == 1 {
+        let mut k: i64 = 0
+        while k < orm_nrows(iq) {
+            let issue = orm_cell_by(iq, k, "issue_date")
+            let mut in_m: i64 = 0
+            if len(issue) >= 7 && substr(issue, 0, 7) == month { in_m = 1 }
+            if orm_cell_by(iq, k, "direction") == "out" && orm_cell_by(iq, k, "status") == "posted" && in_m == 1 {
+                let iid = orm_cell_by_i64(iq, k, "id")
+                let lq = invoice_lines_by_invoice(orm_db_q(iq), iid)?
+                if orm_ok_q(lq) == 1 {
+                    let mut j: i64 = 0
+                    while j < orm_nrows(lq) {
+                        let pid = orm_cell_by_i64(lq, j, "product_id")
+                        if pid > 0 {
+                            let mut seen: i64 = 0
+                            let mut s: i64 = 0
+                            while s < vec_len(keys) {
+                                if vec_get(keys, s) == pid { seen = 1 }
+                                s = s + 1
+                            }
+                            if seen == 0 { vec_push(keys, pid) }
+                        }
+                        j = j + 1
+                    }
+                }
+            }
+            k = k + 1
+        }
+    }
+    let mut total_qty: i64 = 0
+    let mut j2: i64 = 0
+    while j2 < vec_len(keys) {
+        total_qty = total_qty + map_get(sold, vec_get(keys, j2))
+        j2 = j2 + 1
+    }
+    // себестойност на продаденото по cost_price
+    let mut lines_arr = jarr_new()
+    let mut k2: i64 = 0
+    while k2 < vec_len(keys) {
+        let pid = vec_get(keys, k2)
+        let qv = map_get(sold, pid)
+        let mut name = ""
+        let mut code = ""
+        let mut unit = ""
+        let mut inv_acc: i64 = 0
+        let mut rev_acc: i64 = 0
+        let mut cost_c: i64 = 0
+        let pq = product_find(db, pid)?
+        if orm_ok_q(pq) == 1 && orm_nrows(pq) > 0 {
+            name = orm_cell_by(pq, 0, "name")
+            code = orm_cell_by(pq, 0, "code")
+            unit = orm_cell_by(pq, 0, "unit")
+            inv_acc = orm_cell_by_i64(pq, 0, "inventory_account_id")
+            rev_acc = orm_cell_by_i64(pq, 0, "revenue_account_id")
+            cost_c = pr_cents(orm_cell_by(pq, 0, "cost_price"))
+        }
+        let sold_c = (qv * cost_c) / 100
+        total_exp_c = total_exp_c + sold_c
+        k2 = k2 + 1
+    }
+    let mut lk: i64 = 0
+    while lk < vec_len(keys) {
+        let pid = vec_get(keys, lk)
+        let qv = map_get(sold, pid)
+        let mut name = ""
+        let mut code = ""
+        let mut unit = ""
+        let mut inv_acc: i64 = 0
+        let mut rev_acc: i64 = 0
+        let mut cost_c: i64 = 0
+        let pq = product_find(db, pid)?
+        if orm_ok_q(pq) == 1 && orm_nrows(pq) > 0 {
+            name = orm_cell_by(pq, 0, "name")
+            code = orm_cell_by(pq, 0, "code")
+            unit = orm_cell_by(pq, 0, "unit")
+            inv_acc = orm_cell_by_i64(pq, 0, "inventory_account_id")
+            rev_acc = orm_cell_by_i64(pq, 0, "revenue_account_id")
+            cost_c = pr_cents(orm_cell_by(pq, 0, "cost_price"))
+        }
+        let sold_c = (qv * cost_c) / 100
+        let mut o = jobj_new()
+        o = jobj_i64(o, "product_id", pid)
+        o = jobj_str(o, "product_name", name)
+        o = jobj_str(o, "code", code)
+        o = jobj_str(o, "unit", unit)
+        o = jobj_str(o, "sold_quantity", pr_qty(qv))
+        o = jobj_str(o, "sold_revenue", pr_money(sold_c))
+        o = jobj_str(o, "sold_amount", pr_money(sold_c))
+        o = jobj_str(o, "unit_cost", pr_money(cost_c))
+        o = jobj_i64(o, "inventory_account_id", inv_acc)
+        o = jobj_i64(o, "revenue_account_id", rev_acc)
+        o = jobj_i64(o, "expense_account_id", 0)
+        lines_arr = jarr_obj(lines_arr, o)
+        lk = lk + 1
+    }
+    let mut out = jobj_new()
+    out = jobj_str(out, "month", month)
+    out = jobj_str(out, "doc_date", pr_last_day(month))
+    out = jobj_raw(out, "lines", jarr_encode(lines_arr))
+    out = jobj_str(out, "expense_total", pr_money(total_exp_c))
+    out = jobj_raw(out, "expense_turnover", "[]")
+    out = jobj_raw(out, "indirect", "[]")
+    return out
+}
+

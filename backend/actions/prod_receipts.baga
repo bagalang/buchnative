@@ -1,0 +1,464 @@
+// actions/prod_receipts.baga — ръчен приход на продукция за месец (без рецепта):
+// преглед по продадено по КТ 701, чернови с редове и потвърждаване/връщане.
+
+import "../models/invoice.baga"
+import "../models/product.baga"
+import "../models/account.baga"
+import "../models/journal.baga"
+import "periods.baga"
+import "payroll_util.baga"
+import "prod_shared.baga"
+import "txn.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/action.baga"
+import "fmrbaga/jsonx.baga"
+import "ormbaga/orm.baga"
+import "std/json/json.baga"
+import "std/str/str.baga"
+import "bagadecimal/src/decimal.baga"
+import "chronobaga/src/chrono.baga"
+
+fn pr_doc_table() -> str { return "production_receipts" }
+fn pr_line_table() -> str { return "production_receipt_lines" }
+fn pr_alloc_table() -> str { return "production_receipt_allocations" }
+
+fn pr_doc_cols() -> Vec<str> {
+    let c: Vec<str> = vec_new()
+    vec_push(c, "id"); vec_push(c, "company_id"); vec_push(c, "number")
+    vec_push(c, "doc_date"); vec_push(c, "month"); vec_push(c, "status")
+    vec_push(c, "notes"); vec_push(c, "wip_end_mode"); vec_push(c, "wip_end_value")
+    vec_push(c, "journal_entry_id"); vec_push(c, "created_at")
+    return c
+}
+
+fn pr_line_cols() -> Vec<str> {
+    let c: Vec<str> = vec_new()
+    vec_push(c, "id"); vec_push(c, "doc_id"); vec_push(c, "line_no")
+    vec_push(c, "product_id"); vec_push(c, "sold_quantity"); vec_push(c, "sold_amount")
+    vec_push(c, "ending_quantity"); vec_push(c, "quantity"); vec_push(c, "unit_cost")
+    vec_push(c, "amount"); vec_push(c, "allocated_amount"); vec_push(c, "writeoff_amount")
+    vec_push(c, "inventory_account_id"); vec_push(c, "revenue_account_id")
+    vec_push(c, "expense_account_id"); vec_push(c, "coefficient"); vec_push(c, "manual_amount")
+    return c
+}
+
+fn pr_alloc_cols() -> Vec<str> {
+    let c: Vec<str> = vec_new()
+    vec_push(c, "id"); vec_push(c, "doc_id"); vec_push(c, "line_no")
+    vec_push(c, "product_id"); vec_push(c, "account_id"); vec_push(c, "base_amount")
+    vec_push(c, "amount")
+    return c
+}
+
+fn pr_lines_by_doc(db: OrmDb, doc_id: i64) -> OrmQuery !IO !Net {
+    return kv_where_order(db, pr_line_table(), "doc_id", int_to_str(doc_id), "id", pr_line_cols())?
+}
+
+fn pr_allocs_by_doc(db: OrmDb, doc_id: i64) -> OrmQuery !IO !Net {
+    return kv_where_order(db, pr_alloc_table(), "doc_id", int_to_str(doc_id), "id", pr_alloc_cols())?
+}
+
+fn pr_line_json(lq: OrmQuery, row: i64) -> JObj {
+    let mut o = jobj_new()
+    o = jobj_i64(o, "id", orm_cell_by_i64(lq, row, "id"))
+    o = jobj_i64(o, "line_no", orm_cell_by_i64(lq, row, "line_no"))
+    o = jobj_i64(o, "product_id", orm_cell_by_i64(lq, row, "product_id"))
+    o = jobj_str(o, "sold_quantity", orm_cell_by(lq, row, "sold_quantity"))
+    o = jobj_str(o, "sold_amount", orm_cell_by(lq, row, "sold_amount"))
+    o = jobj_str(o, "ending_quantity", orm_cell_by(lq, row, "ending_quantity"))
+    o = jobj_str(o, "quantity", orm_cell_by(lq, row, "quantity"))
+    o = jobj_str(o, "unit_cost", orm_cell_by(lq, row, "unit_cost"))
+    o = jobj_str(o, "amount", orm_cell_by(lq, row, "amount"))
+    o = jobj_str(o, "allocated_amount", orm_cell_by(lq, row, "allocated_amount"))
+    o = jobj_str(o, "writeoff_amount", orm_cell_by(lq, row, "writeoff_amount"))
+    o = jobj_i64(o, "inventory_account_id", orm_cell_by_i64(lq, row, "inventory_account_id"))
+    o = jobj_i64(o, "revenue_account_id", orm_cell_by_i64(lq, row, "revenue_account_id"))
+    o = jobj_i64(o, "expense_account_id", orm_cell_by_i64(lq, row, "expense_account_id"))
+    o = jobj_str(o, "coefficient", orm_cell_by(lq, row, "coefficient"))
+    o = jobj_str(o, "manual_amount", orm_cell_by(lq, row, "manual_amount"))
+    return o
+}
+
+fn pr_doc_json(db: OrmDb, rq: OrmQuery, row: i64, with_children: i64) -> JObj !IO !Net {
+    let mut o = jobj_new()
+    o = jobj_i64(o, "id", orm_cell_by_i64(rq, row, "id"))
+    o = jobj_str(o, "number", orm_cell_by(rq, row, "number"))
+    o = jobj_str(o, "doc_date", orm_cell_by(rq, row, "doc_date"))
+    o = jobj_str(o, "month", orm_cell_by(rq, row, "month"))
+    o = jobj_str(o, "status", orm_cell_by(rq, row, "status"))
+    o = jobj_str(o, "notes", orm_cell_by(rq, row, "notes"))
+    o = jobj_str(o, "wip_end_mode", orm_cell_by(rq, row, "wip_end_mode"))
+    o = jobj_str(o, "wip_end_value", orm_cell_by(rq, row, "wip_end_value"))
+    o = jobj_i64(o, "journal_entry_id", orm_cell_by_i64(rq, row, "journal_entry_id"))
+    o = jobj_str(o, "created_at", orm_cell_by(rq, row, "created_at"))
+    if with_children == 1 {
+        let lq = pr_lines_by_doc(db, orm_cell_by_i64(rq, row, "id"))?
+        let mut la = jarr_new()
+        if orm_ok_q(lq) == 1 {
+            let mut i: i64 = 0
+            while i < orm_nrows(lq) {
+                la = jarr_obj(la, pr_line_json(lq, i))
+                i = i + 1
+            }
+        }
+        o = jobj_raw(o, "lines", jarr_encode(la))
+        let aq = pr_allocs_by_doc(db, orm_cell_by_i64(rq, row, "id"))?
+        let mut aa = jarr_new()
+        if orm_ok_q(aq) == 1 {
+            let mut j: i64 = 0
+            while j < orm_nrows(aq) {
+                let mut x = jobj_new()
+                x = jobj_i64(x, "id", orm_cell_by_i64(aq, j, "id"))
+                x = jobj_i64(x, "line_no", orm_cell_by_i64(aq, j, "line_no"))
+                x = jobj_i64(x, "product_id", orm_cell_by_i64(aq, j, "product_id"))
+                x = jobj_i64(x, "account_id", orm_cell_by_i64(aq, j, "account_id"))
+                x = jobj_str(x, "base_amount", orm_cell_by(aq, j, "base_amount"))
+                x = jobj_str(x, "amount", orm_cell_by(aq, j, "amount"))
+                aa = jarr_obj(aa, x)
+                j = j + 1
+            }
+        }
+        o = jobj_raw(o, "allocations", jarr_encode(aa))
+    }
+    return o
+}
+
+fn pr_insert_lines(db: OrmDb, doc_id: i64, d: JsonDoc, root: i64, month: str) -> OrmDb !IO !Net !Time {
+    let mut dd = db
+    let src = json_get(d, root, "lines")
+    if src >= 0 && json_tag(d, src) == 5 {
+        let n = json_count(d, src)
+        let mut i: i64 = 0
+        while i < n {
+            let el = json_at(d, src, i)
+            if json_tag(d, el) == 6 {
+                let pid = pay_int(d, el, "product_id", 0)
+                let sq = pay_s(d, el, "sold_quantity", "0")
+                let mut sr = pay_s(d, el, "sold_amount", "0")
+                if sr == "" || sr == "0" || sr == "0.00" {
+                    sr = pay_s(d, el, "sold_revenue", "0")
+                }
+                let eq = pay_s(d, el, "ending_quantity", "0")
+                let mut qty = pay_s(d, el, "quantity", "")
+                if qty == "" {
+                    qty = pr_qty(pr_cents(sq) + pr_cents(eq))
+                }
+                let uc = pay_s(d, el, "unit_cost", "0")
+                let mut amt = pay_s(d, el, "amount", "")
+                if amt == "" || amt == "0" || amt == "0.00" {
+                    amt = pr_money((pr_cents(qty) * pr_cents(uc)) / 100)
+                }
+                let inn = pay_int(d, el, "inventory_account_id", 0)
+                let rev = pay_int(d, el, "revenue_account_id", 0)
+                let exp = pay_int(d, el, "expense_account_id", 0)
+                let coef = pay_s(d, el, "coefficient", "1")
+                let man = pay_s(d, el, "manual_amount", "")
+                let cols: Vec<str> = vec_new()
+                let vals: Vec<str> = vec_new()
+                vec_push(cols, "doc_id"); vec_push(vals, int_to_str(doc_id))
+                vec_push(cols, "line_no"); vec_push(vals, int_to_str(i))
+                vec_push(cols, "product_id"); vec_push(vals, int_to_str(pid))
+                vec_push(cols, "sold_quantity"); vec_push(vals, sq)
+                vec_push(cols, "sold_amount"); vec_push(vals, sr)
+                vec_push(cols, "ending_quantity"); vec_push(vals, eq)
+                vec_push(cols, "quantity"); vec_push(vals, qty)
+                vec_push(cols, "unit_cost"); vec_push(vals, uc)
+                vec_push(cols, "amount"); vec_push(vals, amt)
+                vec_push(cols, "allocated_amount"); vec_push(vals, "0.00")
+                vec_push(cols, "writeoff_amount"); vec_push(vals, sr)
+                vec_push(cols, "inventory_account_id"); vec_push(vals, int_to_str(inn))
+                vec_push(cols, "revenue_account_id"); vec_push(vals, int_to_str(rev))
+                vec_push(cols, "expense_account_id"); vec_push(vals, int_to_str(exp))
+                vec_push(cols, "coefficient"); vec_push(vals, coef)
+                vec_push(cols, "manual_amount"); vec_push(vals, man)
+                vec_push(cols, "created_at"); vec_push(vals, kv_now_iso()?)
+                let ins = pay_insert(dd, pr_line_table(), cols, vals)?
+                if orm_ok_q(ins) == 0 { return orm_db_q(ins) }
+                dd = orm_db_q(ins)
+            }
+            i = i + 1
+        }
+        return dd
+    }
+    return dd
+}
+
+fn pr_fetch(db: OrmDb, cid: i64, id: i64) -> OrmQuery !IO !Net {
+    return kv_find_star(db, pr_doc_table(), id)?
+}
+
+fn pr_owned(q: OrmQuery, cid: i64) -> i64 {
+    if orm_ok_q(q) == 0 || orm_nrows(q) < 1 { return 0 }
+    if orm_cell_by_i64(q, 0, "company_id") != cid { return 0 }
+    return 1
+}
+
+fn act_pr_index(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 { return pc.out }
+    let q = kv_where_star(pc.db, pr_doc_table(), "company_id", int_to_str(pc.company_id))?
+    if orm_ok_q(q) == 0 { return act_err(orm_db_q(q), 500, orm_err_q(q)) }
+    let mut arr = jarr_new()
+    let mut i = orm_nrows(q) - 1
+    while i >= 0 {
+        arr = jarr_obj(arr, pr_doc_json(orm_db_q(q), q, i, 0)?)
+        i = i - 1
+    }
+    let mut o = jobj_new()
+    o = jobj_raw(o, "items", jarr_encode(arr))
+    o = jobj_i64(o, "count", orm_nrows(q))
+    return act_ok(orm_db_q(q), o)
+}
+
+fn act_pr_show(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 { return pc.out }
+    let q = pr_fetch(pc.db, pc.company_id, fmr_param_i64(ctx, "id"))?
+    if pr_owned(q, pc.company_id) == 0 { return act_404(orm_db_q(q), "документът не е намерен") }
+    return act_ok(orm_db_q(q), pr_doc_json(orm_db_q(q), q, 0, 1)?)
+}
+
+fn act_pr_preview(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 { return pc.out }
+    let month = str_trim(fmr_query(ctx, "month"))
+    if pr_month_ok(month) == 0 { return act_err(pc.db, 422, "month е задължителен (YYYY-MM)") }
+    return act_ok(pc.db, pr_preview_json(pc.db, pc.company_id, month)?)
+}
+
+fn act_pr_create(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 { return pc.out }
+    let req = pay_req(ctx, pc.db)
+    if req.ok == 0 { return req.out }
+    let month = str_trim(pay_s(req.doc, req.root, "month", ""))
+    if pr_month_ok(month) == 0 { return act_err(pc.db, 422, "month е задължителен (YYYY-MM)") }
+    let notes = pay_s(req.doc, req.root, "notes", "")
+    let wm = pay_s(req.doc, req.root, "wip_end_mode", "amount")
+    let wv = pay_s(req.doc, req.root, "wip_end_value", "0")
+    let date = pr_last_day(month)
+    let cols: Vec<str> = vec_new()
+    let vals: Vec<str> = vec_new()
+    vec_push(cols, "company_id"); vec_push(vals, int_to_str(pc.company_id))
+    vec_push(cols, "number"); vec_push(vals, "")
+    vec_push(cols, "doc_date"); vec_push(vals, date)
+    vec_push(cols, "month"); vec_push(vals, month)
+    vec_push(cols, "status"); vec_push(vals, "draft")
+    vec_push(cols, "notes"); vec_push(vals, notes)
+    vec_push(cols, "wip_end_mode"); vec_push(vals, wm)
+    vec_push(cols, "wip_end_value"); vec_push(vals, wv)
+    vec_push(cols, "journal_entry_id"); vec_push(vals, "0")
+    vec_push(cols, "created_at"); vec_push(vals, kv_now_iso()?)
+    let ins = pay_insert(pc.db, pr_doc_table(), cols, vals)?
+    if orm_ok_q(ins) == 0 || orm_nrows(ins) < 1 { return act_err(orm_db_q(ins), 500, "документът не се записа") }
+    let did = orm_cell_by_i64(ins, 0, "id")
+    let mut d = orm_db_q(ins)
+    let ucols: Vec<str> = vec_new()
+    let uvals: Vec<str> = vec_new()
+    vec_push(ucols, "number"); vec_push(uvals, concat("ПР-", int_to_str(did)))
+    let up = orm_update_by_id(d, pr_doc_table(), did, ucols, uvals)?
+    d = orm_db_exec(up)
+    d = pr_insert_lines(d, did, req.doc, req.root, month)?
+    let q = pr_fetch(d, pc.company_id, did)?
+    return act_created(orm_db_q(q), pr_doc_json(orm_db_q(q), q, 0, 1)?)
+}
+
+fn act_pr_update(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 { return pc.out }
+    let id = fmr_param_i64(ctx, "id")
+    let q = pr_fetch(pc.db, pc.company_id, id)?
+    if pr_owned(q, pc.company_id) == 0 { return act_404(orm_db_q(q), "документът не е намерен") }
+    if orm_cell_by(q, 0, "status") != "draft" { return act_err(orm_db_q(q), 422, "потвърден документ не се променя") }
+    let mut d = orm_db_q(q)
+    let req = pay_req(ctx, d)
+    if req.ok == 0 { return req.out }
+    let ucols: Vec<str> = vec_new()
+    let uvals: Vec<str> = vec_new()
+    if pay_has(req.doc, req.root, "notes") == 1 {
+        vec_push(ucols, "notes"); vec_push(uvals, pay_s(req.doc, req.root, "notes", ""))
+    }
+    if pay_has(req.doc, req.root, "wip_end_mode") == 1 {
+        vec_push(ucols, "wip_end_mode"); vec_push(uvals, pay_s(req.doc, req.root, "wip_end_mode", "amount"))
+    }
+    if pay_has(req.doc, req.root, "wip_end_value") == 1 {
+        vec_push(ucols, "wip_end_value"); vec_push(uvals, pay_s(req.doc, req.root, "wip_end_value", "0"))
+    }
+    if vec_len(ucols) > 0 {
+        let up = orm_update_by_id(d, pr_doc_table(), id, ucols, uvals)?
+        if orm_ok(up) == 0 { return act_err(orm_db_exec(up), 500, orm_err_exec(up)) }
+        d = orm_db_exec(up)
+    }
+    // подмяна на редовете
+    let lq = pr_lines_by_doc(d, id)?
+    d = orm_db_q(lq)
+    if orm_ok_q(lq) == 1 {
+        let mut i: i64 = 0
+        while i < orm_nrows(lq) {
+            let dl = kv_delete_by_id(d, pr_line_table(), orm_cell_by_i64(lq, i, "id"))?
+            d = orm_db_exec(dl)
+            i = i + 1
+        }
+    }
+    let month = orm_cell_by(q, 0, "month")
+    d = pr_insert_lines(d, id, req.doc, req.root, month)?
+    let nq = pr_fetch(d, pc.company_id, id)?
+    return act_ok(orm_db_q(nq), pr_doc_json(orm_db_q(nq), nq, 0, 1)?)
+}
+
+fn act_pr_delete(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 { return pc.out }
+    let id = fmr_param_i64(ctx, "id")
+    let q = pr_fetch(pc.db, pc.company_id, id)?
+    if pr_owned(q, pc.company_id) == 0 { return act_404(orm_db_q(q), "документът не е намерен") }
+    if orm_cell_by(q, 0, "status") != "draft" { return act_err(orm_db_q(q), 422, "потвърден документ не се трие") }
+    let mut d = orm_db_q(q)
+    let lq = pr_lines_by_doc(d, id)?
+    d = orm_db_q(lq)
+    if orm_ok_q(lq) == 1 {
+        let mut i: i64 = 0
+        while i < orm_nrows(lq) {
+            let dl = kv_delete_by_id(d, pr_line_table(), orm_cell_by_i64(lq, i, "id"))?
+            d = orm_db_exec(dl)
+            i = i + 1
+        }
+    }
+    let aq = pr_allocs_by_doc(d, id)?
+    d = orm_db_q(aq)
+    if orm_ok_q(aq) == 1 {
+        let mut j: i64 = 0
+        while j < orm_nrows(aq) {
+            let dl = kv_delete_by_id(d, pr_alloc_table(), orm_cell_by_i64(aq, j, "id"))?
+            d = orm_db_exec(dl)
+            j = j + 1
+        }
+    }
+    let dp = kv_delete_by_id(d, pr_doc_table(), id)?
+    if orm_ok(dp) == 0 { return act_err(orm_db_exec(dp), 500, orm_err_exec(dp)) }
+    return act_no_content(orm_db_exec(dp))
+}
+
+fn act_pr_confirm(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 { return pc.out }
+    let id = fmr_param_i64(ctx, "id")
+    let q = pr_fetch(pc.db, pc.company_id, id)?
+    if pr_owned(q, pc.company_id) == 0 { return act_404(orm_db_q(q), "документът не е намерен") }
+    if orm_cell_by(q, 0, "status") != "draft" { return act_err(orm_db_q(q), 422, "документът вече е потвърден") }
+    let mut d = orm_db_q(q)
+    let date = orm_cell_by(q, 0, "doc_date")
+    let month = orm_cell_by(q, 0, "month")
+    let number = orm_cell_by(q, 0, "number")
+    let pchk = period_assert_open(d, pc.company_id, date)?
+    if pchk.ok == 0 { return act_err(pchk.db, 422, pchk.err) }
+    d = pchk.db
+    let lq = pr_lines_by_doc(d, id)?
+    if orm_ok_q(lq) == 0 { return act_err(orm_db_q(lq), 500, orm_err_q(lq)) }
+    d = orm_db_q(lq)
+    // проверка: съществува ли вече потвърден приход за същия месец?
+    let all_docs = kv_where_star(d, pr_doc_table(), "company_id", int_to_str(pc.company_id))?
+    if orm_ok_q(all_docs) == 1 {
+        let mut x: i64 = 0
+        while x < orm_nrows(all_docs) {
+            if orm_cell_by_i64(all_docs, x, "id") != id && orm_cell_by(all_docs, x, "month") == month && orm_cell_by(all_docs, x, "status") == "confirmed" {
+                return act_err(d, 422, "вече има потвърден приход за този месец")
+            }
+            x = x + 1
+        }
+    }
+    let bgn = bb_begin(d)?
+    if orm_ok(bgn) == 0 { return act_err(orm_db_exec(bgn), 500, orm_err_exec(bgn)) }
+    d = orm_db_exec(bgn)
+    // изчисляваме страните (двойки дебит/кредит с една сума)
+    let s_debit: Vec<i64> = vec_new()
+    let s_credit: Vec<i64> = vec_new()
+    let s_amt: Vec<str> = vec_new()
+    let mut total_c: i64 = 0
+    let mut i: i64 = 0
+    while i < orm_nrows(lq) {
+        let inn = orm_cell_by_i64(lq, i, "inventory_account_id")
+        let rev = orm_cell_by_i64(lq, i, "revenue_account_id")
+        let exp = orm_cell_by_i64(lq, i, "expense_account_id")
+        let amt_c = pr_cents(orm_cell_by(lq, i, "amount"))
+        let wr_c = pr_cents(orm_cell_by(lq, i, "writeoff_amount"))
+        if amt_c > 0 && inn > 0 && exp > 0 {
+            vec_push(s_debit, inn)
+            vec_push(s_credit, exp)
+            vec_push(s_amt, pr_money(amt_c))
+            total_c = total_c + amt_c
+        }
+        if wr_c > 0 && inn > 0 && rev > 0 {
+            vec_push(s_debit, rev)
+            vec_push(s_credit, inn)
+            vec_push(s_amt, pr_money(wr_c))
+            total_c = total_c + wr_c
+        }
+        i = i + 1
+    }
+    let mut eid: i64 = 0
+    if total_c > 0 {
+        let desc = concat("Ръчен приход на продукция ", concat(month, concat(" (", concat(number, ")"))))
+        let eq = journal_entry_insert(d, date, "production_receipt", id, desc, "", 0, "", "", number, date, month, pr_money(total_c), "0", pc.company_id)?
+        if orm_ok_q(eq) == 0 || orm_nrows(eq) < 1 { return act_err_rb(orm_db_q(eq), 500, "статията не се записа") }
+        eid = orm_cell_by_i64(eq, 0, "id")
+        d = orm_db_q(eq)
+        let mut j: i64 = 0
+        while j < vec_len(s_amt) {
+            let av = vec_get(s_amt, j)
+            let a1 = journal_line_insert(d, eid, vec_get(s_debit, j), "debit", av, "0", 0, 0, 0)?
+            if orm_ok(a1) == 0 { return act_err_rb(orm_db_exec(a1), 500, orm_err_exec(a1)) }
+            d = orm_db_exec(a1)
+            let a2 = journal_line_insert(d, eid, vec_get(s_credit, j), "credit", av, "0", 0, 0, 0)?
+            if orm_ok(a2) == 0 { return act_err_rb(orm_db_exec(a2), 500, orm_err_exec(a2)) }
+            d = orm_db_exec(a2)
+            j = j + 1
+        }
+    }
+    let scols: Vec<str> = vec_new()
+    let svals: Vec<str> = vec_new()
+    vec_push(scols, "status"); vec_push(svals, "confirmed")
+    vec_push(scols, "journal_entry_id"); vec_push(svals, int_to_str(eid))
+    let up = orm_update_by_id(d, pr_doc_table(), id, scols, svals)?
+    if orm_ok(up) == 0 { return act_err_rb(orm_db_exec(up), 500, orm_err_exec(up)) }
+    d = orm_db_exec(up)
+    let com = bb_commit(d)?
+    d = orm_db_exec(com)
+    let nq = pr_fetch(d, pc.company_id, id)?
+    return act_ok(orm_db_q(nq), pr_doc_json(orm_db_q(nq), nq, 0, 1)?)
+}
+
+fn act_pr_unpost(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 { return pc.out }
+    let id = fmr_param_i64(ctx, "id")
+    let q = pr_fetch(pc.db, pc.company_id, id)?
+    if pr_owned(q, pc.company_id) == 0 { return act_404(orm_db_q(q), "документът не е намерен") }
+    if orm_cell_by(q, 0, "status") != "confirmed" { return act_err(orm_db_q(q), 422, "документът не е потвърден") }
+    let mut d = orm_db_q(q)
+    let date = orm_cell_by(q, 0, "doc_date")
+    let pchk = period_assert_open(d, pc.company_id, date)?
+    if pchk.ok == 0 { return act_err(pchk.db, 422, pchk.err) }
+    d = pchk.db
+    let eid = orm_cell_by_i64(q, 0, "journal_entry_id")
+    let bgn = bb_begin(d)?
+    if orm_ok(bgn) == 0 { return act_err(orm_db_exec(bgn), 500, orm_err_exec(bgn)) }
+    d = orm_db_exec(bgn)
+    if eid > 0 {
+        let jd = journal_delete_entry(d, eid)?
+        if orm_ok(jd) == 0 { return act_err_rb(orm_db_exec(jd), 500, orm_err_exec(jd)) }
+        d = orm_db_exec(jd)
+    }
+    let scols: Vec<str> = vec_new()
+    let svals: Vec<str> = vec_new()
+    vec_push(scols, "status"); vec_push(svals, "draft")
+    vec_push(scols, "journal_entry_id"); vec_push(svals, "0")
+    let up = orm_update_by_id(d, pr_doc_table(), id, scols, svals)?
+    if orm_ok(up) == 0 { return act_err_rb(orm_db_exec(up), 500, orm_err_exec(up)) }
+    d = orm_db_exec(up)
+    let com = bb_commit(d)?
+    d = orm_db_exec(com)
+    let nq = pr_fetch(d, pc.company_id, id)?
+    return act_ok(orm_db_q(nq), pr_doc_json(orm_db_q(nq), nq, 0, 1)?)
+}

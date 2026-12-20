@@ -1,0 +1,324 @@
+// actions/prod_kits.baga — комплектоване: пакет от стоки (304) или продукция
+// (303) по рецепта, без производствени разходи.
+
+import "../models/product.baga"
+import "periods.baga"
+import "payroll_util.baga"
+import "prod_shared.baga"
+import "attachments.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/action.baga"
+import "fmrbaga/jsonx.baga"
+import "ormbaga/orm.baga"
+import "std/json/json.baga"
+import "std/str/str.baga"
+import "bagadecimal/src/decimal.baga"
+
+fn kit_doc_table() -> str { return "kits" }
+fn kit_line_table() -> str { return "kit_lines" }
+
+fn kit_cols() -> Vec<str> {
+    let c: Vec<str> = vec_new()
+    vec_push(c, "id"); vec_push(c, "company_id"); vec_push(c, "number")
+    vec_push(c, "doc_date"); vec_push(c, "status"); vec_push(c, "kind")
+    vec_push(c, "output_product_id"); vec_push(c, "quantity"); vec_push(c, "location_id")
+    vec_push(c, "recipe_id"); vec_push(c, "cost"); vec_push(c, "journal_entry_id")
+    vec_push(c, "notes"); vec_push(c, "created_at")
+    return c
+}
+
+fn kit_lcols() -> Vec<str> {
+    let c: Vec<str> = vec_new()
+    vec_push(c, "id"); vec_push(c, "kit_id"); vec_push(c, "product_id")
+    vec_push(c, "quantity"); vec_push(c, "amount")
+    return c
+}
+
+fn kit_lines_q(db: OrmDb, kid: i64) -> OrmQuery !IO !Net {
+    return kv_where_order(db, kit_line_table(), "kit_id", int_to_str(kid), "id", kit_lcols())?
+}
+
+fn kit_json(db: OrmDb, rq: OrmQuery, row: i64, with_lines: i64) -> JObj !IO !Net {
+    let mut o = jobj_new()
+    o = jobj_i64(o, "id", orm_cell_by_i64(rq, row, "id"))
+    o = jobj_str(o, "number", orm_cell_by(rq, row, "number"))
+    o = jobj_str(o, "doc_date", orm_cell_by(rq, row, "doc_date"))
+    o = jobj_str(o, "status", orm_cell_by(rq, row, "status"))
+    o = jobj_str(o, "kind", orm_cell_by(rq, row, "kind"))
+    o = jobj_i64(o, "output_product_id", orm_cell_by_i64(rq, row, "output_product_id"))
+    o = jobj_str(o, "quantity", orm_cell_by(rq, row, "quantity"))
+    o = jobj_i64(o, "location_id", orm_cell_by_i64(rq, row, "location_id"))
+    o = jobj_i64(o, "recipe_id", orm_cell_by_i64(rq, row, "recipe_id"))
+    o = jobj_str(o, "cost", orm_cell_by(rq, row, "cost"))
+    o = jobj_i64(o, "journal_entry_id", orm_cell_by_i64(rq, row, "journal_entry_id"))
+    o = jobj_str(o, "notes", orm_cell_by(rq, row, "notes"))
+    if with_lines == 1 {
+        let lq = kit_lines_q(db, orm_cell_by_i64(rq, row, "id"))?
+        let mut arr = jarr_new()
+        if orm_ok_q(lq) == 1 {
+            let mut i: i64 = 0
+            while i < orm_nrows(lq) {
+                let mut x = jobj_new()
+                x = jobj_i64(x, "id", orm_cell_by_i64(lq, i, "id"))
+                x = jobj_i64(x, "product_id", orm_cell_by_i64(lq, i, "product_id"))
+                x = jobj_str(x, "quantity", orm_cell_by(lq, i, "quantity"))
+                x = jobj_str(x, "amount", orm_cell_by(lq, i, "amount"))
+                arr = jarr_obj(arr, x)
+                i = i + 1
+            }
+        }
+        o = jobj_raw(o, "lines", jarr_encode(arr))
+    }
+    return o
+}
+
+fn kit_insert_lines(db: OrmDb, kid: i64, d: JsonDoc, root: i64) -> OrmDb !IO !Net !Time {
+    let mut dd = db
+    let node = json_get(d, root, "lines")
+    if node < 0 || json_tag(d, node) != 5 { return dd }
+    let n = json_count(d, node)
+    let mut i: i64 = 0
+    while i < n {
+        let el = json_at(d, node, i)
+        if json_tag(d, el) == 6 {
+            let pid = pay_int(d, el, "product_id", 0)
+            let qty = pay_s(d, el, "quantity", "1")
+            let mut amount = "0.00"
+            let pq = product_find(dd, pid)?
+            if orm_ok_q(pq) == 1 && orm_nrows(pq) > 0 {
+                let cc = pr_cents(orm_cell_by(pq, 0, "cost_price"))
+                let qc = pr_cents(qty)
+                amount = pr_money((cc * qc) / 100)
+            } else {
+                dd = orm_db_q(pq)
+            }
+            let cols: Vec<str> = vec_new()
+            let vals: Vec<str> = vec_new()
+            vec_push(cols, "kit_id"); vec_push(vals, int_to_str(kid))
+            vec_push(cols, "product_id"); vec_push(vals, int_to_str(pid))
+            vec_push(cols, "quantity"); vec_push(vals, qty)
+            vec_push(cols, "amount"); vec_push(vals, amount)
+            vec_push(cols, "created_at"); vec_push(vals, kv_now_iso()?)
+            let ins = pay_insert(dd, kit_line_table(), cols, vals)?
+            if orm_ok_q(ins) == 0 { return orm_db_q(ins) }
+            dd = orm_db_q(ins)
+        }
+        i = i + 1
+    }
+    return dd
+}
+
+fn kit_cost_total(db: OrmDb, kid: i64) -> i64 !IO !Net {
+    let lq = kit_lines_q(db, kid)?
+    let mut sum: i64 = 0
+    if orm_ok_q(lq) == 1 {
+        let mut i: i64 = 0
+        while i < orm_nrows(lq) {
+            sum = sum + pr_cents(orm_cell_by(lq, i, "amount"))
+            i = i + 1
+        }
+    }
+    return sum
+}
+
+fn act_kits_index(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 { return pc.out }
+    let q = kv_where_star(pc.db, kit_doc_table(), "company_id", int_to_str(pc.company_id))?
+    if orm_ok_q(q) == 0 { return act_err(orm_db_q(q), 500, orm_err_q(q)) }
+    let mut arr = jarr_new()
+    let mut i = orm_nrows(q) - 1
+    while i >= 0 {
+        arr = jarr_obj(arr, kit_json(orm_db_q(q), q, i, 0)?)
+        i = i - 1
+    }
+    let mut o = jobj_new()
+    o = jobj_raw(o, "items", jarr_encode(arr))
+    o = jobj_i64(o, "count", orm_nrows(q))
+    return act_ok(orm_db_q(q), o)
+}
+
+fn act_kit_show(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:read")?
+    if pc.ok == 0 { return pc.out }
+    let q = kv_find_star(pc.db, kit_doc_table(), fmr_param_i64(ctx, "id"))?
+    if orm_ok_q(q) == 0 || orm_nrows(q) < 1 || orm_cell_by_i64(q, 0, "company_id") != pc.company_id {
+        return act_404(orm_db_q(q), "комплектът не е намерен")
+    }
+    return act_ok(orm_db_q(q), kit_json(orm_db_q(q), q, 0, 1)?)
+}
+
+fn act_kit_create(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 { return pc.out }
+    let req = pay_req(ctx, pc.db)
+    if req.ok == 0 { return req.out }
+    let date = str_trim(pay_s(req.doc, req.root, "doc_date", ""))
+    if pay_date_ok(date) == 0 { return act_err(pc.db, 422, "doc_date е задължителен (YYYY-MM-DD)") }
+    let mut out_id = pay_int(req.doc, req.root, "output_product_id", 0)
+    if out_id <= 0 { return act_err(pc.db, 422, "output_product_id е задължителен") }
+    let pq = product_find(pc.db, out_id)?
+    if orm_ok_q(pq) == 0 || orm_nrows(pq) < 1 || orm_cell_by_i64(pq, 0, "company_id") != pc.company_id {
+        return act_404(orm_db_q(pq), "артикулът не е намерен")
+    }
+    let mut kind = pay_s(req.doc, req.root, "kind", "kit_goods")
+    if kind == "" { kind = "kit_goods" }
+    let qty = pay_s(req.doc, req.root, "quantity", "1")
+    let loc = pay_int(req.doc, req.root, "location_id", 0)
+    let rec = pay_int(req.doc, req.root, "recipe_id", 0)
+    let notes = pay_s(req.doc, req.root, "notes", "")
+    let cols: Vec<str> = vec_new()
+    let vals: Vec<str> = vec_new()
+    vec_push(cols, "company_id"); vec_push(vals, int_to_str(pc.company_id))
+    vec_push(cols, "number"); vec_push(vals, "")
+    vec_push(cols, "doc_date"); vec_push(vals, date)
+    vec_push(cols, "status"); vec_push(vals, "draft")
+    vec_push(cols, "kind"); vec_push(vals, kind)
+    vec_push(cols, "output_product_id"); vec_push(vals, int_to_str(out_id))
+    vec_push(cols, "quantity"); vec_push(vals, qty)
+    vec_push(cols, "location_id"); vec_push(vals, int_to_str(loc))
+    vec_push(cols, "recipe_id"); vec_push(vals, int_to_str(rec))
+    vec_push(cols, "cost"); vec_push(vals, "0.00")
+    vec_push(cols, "journal_entry_id"); vec_push(vals, "0")
+    vec_push(cols, "notes"); vec_push(vals, notes)
+    vec_push(cols, "created_at"); vec_push(vals, kv_now_iso()?)
+    let ins = pay_insert(pc.db, kit_doc_table(), cols, vals)?
+    if orm_ok_q(ins) == 0 || orm_nrows(ins) < 1 { return act_err(orm_db_q(ins), 500, "комплектът не се записа") }
+    let kid = orm_cell_by_i64(ins, 0, "id")
+    let mut d = orm_db_q(ins)
+    let ucols: Vec<str> = vec_new()
+    let uvals: Vec<str> = vec_new()
+    vec_push(ucols, "number"); vec_push(uvals, concat("КП-", int_to_str(kid)))
+    let up = orm_update_by_id(d, kit_doc_table(), kid, ucols, uvals)?
+    d = orm_db_exec(up)
+    d = kit_insert_lines(d, kid, req.doc, req.root)?
+    let q = kv_find_star(d, kit_doc_table(), kid)?
+    return act_created(orm_db_q(q), kit_json(orm_db_q(q), q, 0, 1)?)
+}
+
+fn act_kit_update(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 { return pc.out }
+    let id = fmr_param_i64(ctx, "id")
+    let q = kv_find_star(pc.db, kit_doc_table(), id)?
+    if orm_ok_q(q) == 0 || orm_nrows(q) < 1 || orm_cell_by_i64(q, 0, "company_id") != pc.company_id {
+        return act_404(orm_db_q(q), "комплектът не е намерен")
+    }
+    if orm_cell_by(q, 0, "status") != "draft" { return act_err(orm_db_q(q), 422, "потвърден комплект не се променя") }
+    let mut d = orm_db_q(q)
+    let req = pay_req(ctx, d)
+    if req.ok == 0 { return req.out }
+    let ucols: Vec<str> = vec_new()
+    let uvals: Vec<str> = vec_new()
+    if pay_has(req.doc, req.root, "doc_date") == 1 {
+        vec_push(ucols, "doc_date"); vec_push(uvals, pay_s(req.doc, req.root, "doc_date", ""))
+    }
+    if pay_has(req.doc, req.root, "quantity") == 1 {
+        vec_push(ucols, "quantity"); vec_push(uvals, pay_s(req.doc, req.root, "quantity", "1"))
+    }
+    if pay_has(req.doc, req.root, "location_id") == 1 {
+        vec_push(ucols, "location_id"); vec_push(uvals, int_to_str(pay_int(req.doc, req.root, "location_id", 0)))
+    }
+    if pay_has(req.doc, req.root, "notes") == 1 {
+        vec_push(ucols, "notes"); vec_push(uvals, pay_s(req.doc, req.root, "notes", ""))
+    }
+    if vec_len(ucols) > 0 {
+        let up = orm_update_by_id(d, kit_doc_table(), id, ucols, uvals)?
+        if orm_ok(up) == 0 { return act_err(orm_db_exec(up), 500, orm_err_exec(up)) }
+        d = orm_db_exec(up)
+    }
+    let ln = json_get(req.doc, req.root, "lines")
+    if ln >= 0 && json_tag(req.doc, ln) == 5 {
+        let lq = kit_lines_q(d, id)?
+        d = orm_db_q(lq)
+        if orm_ok_q(lq) == 1 {
+            let mut i: i64 = 0
+            while i < orm_nrows(lq) {
+                let dl = kv_delete_by_id(d, kit_line_table(), orm_cell_by_i64(lq, i, "id"))?
+                d = orm_db_exec(dl)
+                i = i + 1
+            }
+        }
+        d = kit_insert_lines(d, id, req.doc, req.root)?
+    }
+    let nq = kv_find_star(d, kit_doc_table(), id)?
+    return act_ok(orm_db_q(nq), kit_json(orm_db_q(nq), nq, 0, 1)?)
+}
+
+fn act_kit_delete(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 { return pc.out }
+    let id = fmr_param_i64(ctx, "id")
+    let q = kv_find_star(pc.db, kit_doc_table(), id)?
+    if orm_ok_q(q) == 0 || orm_nrows(q) < 1 || orm_cell_by_i64(q, 0, "company_id") != pc.company_id {
+        return act_404(orm_db_q(q), "комплектът не е намерен")
+    }
+    if orm_cell_by(q, 0, "status") != "draft" { return act_err(orm_db_q(q), 422, "потвърден комплект не се трие") }
+    let mut d = orm_db_q(q)
+    let lq = kit_lines_q(d, id)?
+    d = orm_db_q(lq)
+    if orm_ok_q(lq) == 1 {
+        let mut i: i64 = 0
+        while i < orm_nrows(lq) {
+            let dl = kv_delete_by_id(d, kit_line_table(), orm_cell_by_i64(lq, i, "id"))?
+            d = orm_db_exec(dl)
+            i = i + 1
+        }
+    }
+    d = att_delete_for(d, pc.company_id, "kit", id)?
+    let dp = kv_delete_by_id(d, kit_doc_table(), id)?
+    if orm_ok(dp) == 0 { return act_err(orm_db_exec(dp), 500, orm_err_exec(dp)) }
+    return act_no_content(orm_db_exec(dp))
+}
+
+fn act_kit_confirm(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 { return pc.out }
+    let id = fmr_param_i64(ctx, "id")
+    let q = kv_find_star(pc.db, kit_doc_table(), id)?
+    if orm_ok_q(q) == 0 || orm_nrows(q) < 1 || orm_cell_by_i64(q, 0, "company_id") != pc.company_id {
+        return act_404(orm_db_q(q), "комплектът не е намерен")
+    }
+    if orm_cell_by(q, 0, "status") != "draft" { return act_err(orm_db_q(q), 422, "комплектът е вече потвърден") }
+    let mut d = orm_db_q(q)
+    let pchk = period_assert_open(d, pc.company_id, orm_cell_by(q, 0, "doc_date"))?
+    if pchk.ok == 0 { return act_err(pchk.db, 422, pchk.err) }
+    d = pchk.db
+    let lq = kit_lines_q(d, id)?
+    if orm_ok_q(lq) == 0 || orm_nrows(lq) < 1 { return act_err(d, 422, "комплектът няма редове") }
+    let cost_c = kit_cost_total(d, id)?
+    let scols: Vec<str> = vec_new()
+    let svals: Vec<str> = vec_new()
+    vec_push(scols, "status"); vec_push(svals, "completed")
+    vec_push(scols, "cost"); vec_push(svals, pr_money(cost_c))
+    let up = orm_update_by_id(d, kit_doc_table(), id, scols, svals)?
+    if orm_ok(up) == 0 { return act_err(orm_db_exec(up), 500, orm_err_exec(up)) }
+    d = orm_db_exec(up)
+    let nq = kv_find_star(d, kit_doc_table(), id)?
+    return act_ok(orm_db_q(nq), kit_json(orm_db_q(nq), nq, 0, 1)?)
+}
+
+fn act_kit_unpost(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Time {
+    let pc = pay_begin(ctx, db, "accounting:write")?
+    if pc.ok == 0 { return pc.out }
+    let id = fmr_param_i64(ctx, "id")
+    let q = kv_find_star(pc.db, kit_doc_table(), id)?
+    if orm_ok_q(q) == 0 || orm_nrows(q) < 1 || orm_cell_by_i64(q, 0, "company_id") != pc.company_id {
+        return act_404(orm_db_q(q), "комплектът не е намерен")
+    }
+    if orm_cell_by(q, 0, "status") != "completed" { return act_err(orm_db_q(q), 422, "комплектът не е потвърден") }
+    let mut d = orm_db_q(q)
+    let pchk = period_assert_open(d, pc.company_id, orm_cell_by(q, 0, "doc_date"))?
+    if pchk.ok == 0 { return act_err(pchk.db, 422, pchk.err) }
+    d = pchk.db
+    let scols: Vec<str> = vec_new()
+    let svals: Vec<str> = vec_new()
+    vec_push(scols, "status"); vec_push(svals, "draft")
+    vec_push(scols, "cost"); vec_push(svals, "0.00")
+    let up = orm_update_by_id(d, kit_doc_table(), id, scols, svals)?
+    if orm_ok(up) == 0 { return act_err(orm_db_exec(up), 500, orm_err_exec(up)) }
+    d = orm_db_exec(up)
+    let nq = kv_find_star(d, kit_doc_table(), id)?
+    return act_ok(orm_db_q(nq), kit_json(orm_db_q(nq), nq, 0, 1)?)
+}

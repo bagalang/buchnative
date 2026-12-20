@@ -1,0 +1,89 @@
+// routes_prod_ext.baga — производствени разписки (ръчен приход), комплекти,
+// производствени карти, копиране/закачане на поръчки и PDF.
+
+import "actions/prod_receipts.baga"
+import "actions/prod_kits.baga"
+import "actions/prod_cards.baga"
+import "actions/prod_orders_extra.baga"
+import "actions/prod_pdf.baga"
+import "routes_rid.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/respond.baga"
+import "ormbaga/orm.baga"
+
+struct ProdDispatch {
+    handled: i64,
+    out: FmrOut
+}
+
+fn fmr_register_prod_ext(app_in: FmrApp) -> FmrApp {
+    let mut app = app_in
+    app = fmr_route_meta(app, "GET", "/v1/production-receipts/preview", RID_PR_PREVIEW(), "", "production", 0, "", "ProductionReceiptPreview", "200", "month")
+    app = fmr_route_meta(app, "GET", "/v1/production-receipts", RID_PR_INDEX(), "", "production", 0, "", "ProductionReceiptList", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/production-receipts", RID_PR_CREATE(), "", "production", 0, "ProductionReceiptCreate", "ProductionReceipt", "201", "")
+    app = fmr_route_meta(app, "GET", "/v1/production-receipts/{id}", RID_PR_SHOW(), "", "production", 0, "", "ProductionReceipt", "200", "")
+    app = fmr_route_meta(app, "PATCH", "/v1/production-receipts/{id}", RID_PR_UPDATE(), "", "production", 0, "ProductionReceiptUpdate", "ProductionReceipt", "200", "")
+    app = fmr_route_meta(app, "DELETE", "/v1/production-receipts/{id}", RID_PR_DELETE(), "", "production", 0, "", "-", "204", "")
+    app = fmr_route_meta(app, "POST", "/v1/production-receipts/{id}/confirm", RID_PR_CONFIRM(), "", "production", 0, "", "ProductionReceipt", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/production-receipts/{id}/unpost", RID_PR_UNPOST(), "", "production", 0, "", "ProductionReceipt", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/production-receipts/{id}/pdf", RID_PR_PDF(), "", "production", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/kits", RID_KIT_INDEX(), "", "production", 0, "", "KitList", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/kits", RID_KIT_CREATE(), "", "production", 0, "KitCreate", "Kit", "201", "")
+    app = fmr_route_meta(app, "GET", "/v1/kits/{id}", RID_KIT_SHOW(), "", "production", 0, "", "Kit", "200", "")
+    app = fmr_route_meta(app, "PATCH", "/v1/kits/{id}", RID_KIT_UPDATE(), "", "production", 0, "KitUpdate", "Kit", "200", "")
+    app = fmr_route_meta(app, "DELETE", "/v1/kits/{id}", RID_KIT_DELETE(), "", "production", 0, "", "-", "204", "")
+    app = fmr_route_meta(app, "POST", "/v1/kits/{id}/confirm", RID_KIT_CONFIRM(), "", "production", 0, "", "Kit", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/kits/{id}/unpost", RID_KIT_UNPOST(), "", "production", 0, "", "Kit", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/kits/{id}/pdf", RID_KIT_PDF(), "", "production", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/production-cards", RID_PC_INDEX(), "", "production", 0, "", "ProductionCardList", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/production-cards", RID_PC_CREATE(), "", "production", 0, "ProductionCardCreate", "ProductionCard", "201", "")
+    app = fmr_route_meta(app, "GET", "/v1/production-cards/{id}", RID_PC_SHOW(), "", "production", 0, "", "ProductionCard", "200", "")
+    app = fmr_route_meta(app, "PATCH", "/v1/production-cards/{id}", RID_PC_UPDATE(), "", "production", 0, "ProductionCardUpdate", "ProductionCard", "200", "")
+    app = fmr_route_meta(app, "DELETE", "/v1/production-cards/{id}", RID_PC_DELETE(), "", "production", 0, "", "-", "204", "")
+    app = fmr_route_meta(app, "GET", "/v1/production-cards/{id}/preview", RID_PC_PREVIEW(), "", "production", 0, "", "ProductionCardPreview", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/production-cards/{id}/confirm", RID_PC_CONFIRM(), "", "production", 0, "", "ProductionCard", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/production-cards/{id}/unpost", RID_PC_UNPOST(), "", "production", 0, "", "ProductionCard", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/production-cards/{id}/linkable", RID_PC_LINKABLE(), "", "production", 0, "", "ProductionCardLinkable", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/production-cards/{id}/pdf", RID_PC_PDF(), "", "production", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/production-orders/{id}/copy", RID_PORD_COPY(), "", "production", 0, "", "Pord", "201", "")
+    app = fmr_route_meta(app, "POST", "/v1/production-orders/{id}/link", RID_PORD_LINK(), "", "production", 0, "PordLink", "Pord", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/production-orders/{id}/unlink", RID_PORD_UNLINK(), "", "production", 0, "", "Pord", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/production-orders/{id}/pdf", RID_PORD_PDF(), "", "production", 0, "", "-", "200", "")
+    return app
+}
+
+fn fmr_dispatch_prod_ext(id: i64, ctx: FmrCtx, db: OrmDb) -> ProdDispatch !IO !Net !Random !Time {
+    if id == RID_PR_PREVIEW() { return ProdDispatch { handled: 1, out: act_pr_preview(ctx, db)? } }
+    if id == RID_PR_INDEX() { return ProdDispatch { handled: 1, out: act_pr_index(ctx, db)? } }
+    if id == RID_PR_CREATE() { return ProdDispatch { handled: 1, out: act_pr_create(ctx, db)? } }
+    if id == RID_PR_SHOW() { return ProdDispatch { handled: 1, out: act_pr_show(ctx, db)? } }
+    if id == RID_PR_UPDATE() { return ProdDispatch { handled: 1, out: act_pr_update(ctx, db)? } }
+    if id == RID_PR_DELETE() { return ProdDispatch { handled: 1, out: act_pr_delete(ctx, db)? } }
+    if id == RID_PR_CONFIRM() { return ProdDispatch { handled: 1, out: act_pr_confirm(ctx, db)? } }
+    if id == RID_PR_UNPOST() { return ProdDispatch { handled: 1, out: act_pr_unpost(ctx, db)? } }
+    if id == RID_PR_PDF() { return ProdDispatch { handled: 1, out: act_receipt_pdf(ctx, db)? } }
+    if id == RID_KIT_INDEX() { return ProdDispatch { handled: 1, out: act_kits_index(ctx, db)? } }
+    if id == RID_KIT_CREATE() { return ProdDispatch { handled: 1, out: act_kit_create(ctx, db)? } }
+    if id == RID_KIT_SHOW() { return ProdDispatch { handled: 1, out: act_kit_show(ctx, db)? } }
+    if id == RID_KIT_UPDATE() { return ProdDispatch { handled: 1, out: act_kit_update(ctx, db)? } }
+    if id == RID_KIT_DELETE() { return ProdDispatch { handled: 1, out: act_kit_delete(ctx, db)? } }
+    if id == RID_KIT_CONFIRM() { return ProdDispatch { handled: 1, out: act_kit_confirm(ctx, db)? } }
+    if id == RID_KIT_UNPOST() { return ProdDispatch { handled: 1, out: act_kit_unpost(ctx, db)? } }
+    if id == RID_KIT_PDF() { return ProdDispatch { handled: 1, out: act_kit_pdf(ctx, db)? } }
+    if id == RID_PC_INDEX() { return ProdDispatch { handled: 1, out: act_pc_index(ctx, db)? } }
+    if id == RID_PC_CREATE() { return ProdDispatch { handled: 1, out: act_pc_create(ctx, db)? } }
+    if id == RID_PC_SHOW() { return ProdDispatch { handled: 1, out: act_pc_show(ctx, db)? } }
+    if id == RID_PC_UPDATE() { return ProdDispatch { handled: 1, out: act_pc_update(ctx, db)? } }
+    if id == RID_PC_DELETE() { return ProdDispatch { handled: 1, out: act_pc_delete(ctx, db)? } }
+    if id == RID_PC_PREVIEW() { return ProdDispatch { handled: 1, out: act_pc_preview(ctx, db)? } }
+    if id == RID_PC_CONFIRM() { return ProdDispatch { handled: 1, out: act_pc_confirm(ctx, db)? } }
+    if id == RID_PC_UNPOST() { return ProdDispatch { handled: 1, out: act_pc_unpost(ctx, db)? } }
+    if id == RID_PC_LINKABLE() { return ProdDispatch { handled: 1, out: act_pc_linkable(ctx, db)? } }
+    if id == RID_PC_PDF() { return ProdDispatch { handled: 1, out: act_card_pdf(ctx, db)? } }
+    if id == RID_PORD_COPY() { return ProdDispatch { handled: 1, out: act_pord_copy(ctx, db)? } }
+    if id == RID_PORD_LINK() { return ProdDispatch { handled: 1, out: act_pord_link(ctx, db)? } }
+    if id == RID_PORD_UNLINK() { return ProdDispatch { handled: 1, out: act_pord_unlink(ctx, db)? } }
+    if id == RID_PORD_PDF() { return ProdDispatch { handled: 1, out: act_pord_pdf(ctx, db)? } }
+    return ProdDispatch { handled: 0, out: fmr_out(fmr_json(200, "{}"), db) }
+}

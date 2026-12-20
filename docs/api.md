@@ -268,6 +268,51 @@ JSON на екрана (сумите с точка); файлът е XHTML та�
 
 `move` приема JSON `{ "location_id": N, "event_date", "reason" }`.
 
+## Производствени документи
+
+| Метод | Път | Описание |
+|-------|-----|----------|
+| GET | `/v1/production-receipts/preview?month=` | преглед на ръчен приход на продукция |
+| GET/POST | `/v1/production-receipts` | списък / нов документ (чернова) |
+| GET/PATCH/DELETE | `/v1/production-receipts/{id}` | детайл / редакция / триене |
+| POST | `/v1/production-receipts/{id}/confirm` `/unpost` | потвърждаване със статия / връщане в чернова |
+| GET | `/v1/production-receipts/{id}/pdf` | PDF на документа |
+| GET/POST | `/v1/kits` | комплекти (стоки 304 / продукция 303) |
+| GET/PATCH/DELETE | `/v1/kits/{id}` | детайл / редакция / триене |
+| POST | `/v1/kits/{id}/confirm` `/unpost` | потвърждаване / връщане |
+| GET | `/v1/kits/{id}/pdf` | PDF на комплекта |
+| GET/POST | `/v1/production-cards` | месечни производствени карти |
+| GET/PATCH/DELETE | `/v1/production-cards/{id}` | детайл / редакция / триене |
+| GET | `/v1/production-cards/{id}/preview` `/linkable` | преглед / свободни поръчки за закачане |
+| POST | `/v1/production-cards/{id}/confirm` `/unpost` | потвърждаване / връщане |
+| GET | `/v1/production-cards/{id}/pdf` | PDF на картата |
+| POST | `/v1/production-orders/{id}/copy` `/link` `/unlink` | копиране / закачане / откачане |
+| GET | `/v1/production-orders/{id}/pdf` | PDF на поръчката |
+
+## Админ, фирмени потребители и архив
+
+| Метод | Път |
+|-------|-----|
+| GET | `/v1/admin/access` — потребители с членства, роли, фирми |
+| GET | `/v1/admin/login-events?user=&event=&limit=&offset=` |
+| POST | `/v1/admin/users/{id}/revoke-sessions` |
+| GET/POST | `/v1/companies/{id}/users` — потребители на фирма |
+| PATCH/DELETE | `/v1/companies/{id}/users/{user_id}` |
+| GET | `/v1/companies/{id}/archive` — ZIP архив (manifest.json + data.json) |
+| POST | `/v1/companies/import-archive` `{content_base64}` |
+
+## Допълнителни маршрути
+
+| Метод | Път |
+|-------|-----|
+| POST | `/v1/auth/logout` `/confirm-email` `/resend-confirmation`; `PATCH /v1/me` |
+| GET | `/v1/audit-logs`, `/v1/audit-logs/{entity_type}/{entity_id}` |
+| PATCH | `/v1/journal/{id}`, `/v1/material-issues/{id}` |
+| POST | `/v1/products/translate` `{text}` (Mistral) |
+| GET | `/v1/bank-formats`, `/v1/saft/preview?period=&mode=` |
+| POST | `/v1/bank-transactions/bulk/delete` `{ids}`, `/auto-allocate/preview`, `/{id}/book/preview` |
+| POST | `/v1/stock/rebuild`, `/v1/stock/writeoff` `{month|until}` |
+
 ## Админ, SMTP, S3, потребители
 
 SMTP и S3 **не са Baga пакети**. Python sidecar `:5050` (`scripts/py/sidecar.py`).

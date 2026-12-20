@@ -1,0 +1,81 @@
+// routes_ext.baga — съвместими/административни маршрути: изход, профил,
+// одит-логове, банкови прегледи/формати, склад, SAF-T преглед, админ,
+// потребители на фирма и архив на фирма.
+
+import "actions/extra_misc.baga"
+import "actions/bank_stock_extra.baga"
+import "actions/admin_extra.baga"
+import "actions/company_archive.baga"
+import "actions/profile.baga"
+import "actions/audit.baga"
+import "actions/journal.baga"
+import "actions/material_issue.baga"
+import "routes_rid.baga"
+import "fmrbaga/app.baga"
+import "fmrbaga/ctx.baga"
+import "fmrbaga/respond.baga"
+import "ormbaga/orm.baga"
+
+struct ExtDispatch {
+    handled: i64,
+    out: FmrOut
+}
+
+fn fmr_register_ext(app_in: FmrApp) -> FmrApp {
+    let mut app = app_in
+    app = fmr_route_meta(app, "POST", "/v1/auth/logout", RID_AUTH_LOGOUT(), "", "auth", 1, "", "Message", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/auth/confirm-email", RID_AUTH_CONFIRM_EMAIL(), "", "auth", 1, "Token", "Message", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/auth/resend-confirmation", RID_AUTH_RESEND_CONFIRM(), "", "auth", 1, "Email", "Message", "200", "")
+    app = fmr_route_meta(app, "PATCH", "/v1/me", RID_ME_PATCH(), "", "profile", 0, "ProfileName", "Message", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/audit-logs", RID_AUDIT_LOGS(), "", "audit", 0, "", "AuditList", "200", "from,to,entity,entity_id,limit,offset")
+    app = fmr_route_meta(app, "GET", "/v1/audit-logs/{entity_type}/{entity_id}", RID_AUDIT_LOGS_HISTORY(), "", "audit", 0, "", "AuditHistory", "200", "")
+    app = fmr_route_meta(app, "PATCH", "/v1/journal/{id}", RID_JOURNAL_PATCH(), "", "journal", 0, "JournalUpdate", "JournalEntry", "200", "")
+    app = fmr_route_meta(app, "PATCH", "/v1/material-issues/{id}", RID_MI_PATCH(), "", "material-issues", 0, "MaterialIssueUpdate", "MaterialIssue", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/products/translate", RID_PRODUCTS_TRANSLATE(), "", "products", 0, "TranslateRequest", "TranslateResponse", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/bank-formats", RID_BANK_FORMATS(), "", "banking", 0, "", "BankFormatList", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/bank-transactions/bulk/delete", RID_BANK_BULK_DELETE(), "", "banking", 0, "BankBulkIds", "BankBulkDelete", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/bank-transactions/auto-allocate/preview", RID_BANK_ALLOC_PREVIEW(), "", "banking", 0, "", "BankAutoPreview", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/bank-transactions/{id}/book/preview", RID_BANK_BOOK_PREVIEW(), "", "banking", 0, "BankBookRequest", "BankBookPreview", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/stock/rebuild", RID_STOCK_REBUILD(), "", "stock", 0, "", "StockRebuild", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/stock/writeoff", RID_STOCK_WRITEOFF(), "", "stock", 0, "StockWriteoff", "StockWriteoff", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/saft/preview", RID_SAFT_PREVIEW(), "", "saft", 0, "", "SaftPreview", "200", "period,mode,date_from,date_to")
+    app = fmr_route_meta(app, "GET", "/v1/admin/access", RID_ADMIN_ACCESS(), "", "admin", 0, "", "AdminAccess", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/admin/login-events", RID_ADMIN_LOGIN_EVENTS(), "", "admin", 0, "", "LoginEvents", "200", "user,event,limit,offset")
+    app = fmr_route_meta(app, "POST", "/v1/admin/users/{id}/revoke-sessions", RID_ADMIN_REVOKE_SESSIONS(), "", "admin", 0, "", "SessionRevoke", "200", "")
+    app = fmr_route_meta(app, "GET", "/v1/companies/{id}/users", RID_COMPANY_USERS_INDEX(), "", "companies", 0, "", "CompanyUsers", "200", "limit,offset")
+    app = fmr_route_meta(app, "POST", "/v1/companies/{id}/users", RID_COMPANY_USERS_ADD(), "", "companies", 0, "CompanyUserAdd", "CompanyUser", "201", "")
+    app = fmr_route_meta(app, "PATCH", "/v1/companies/{id}/users/{user_id}", RID_COMPANY_USERS_UPDATE(), "", "companies", 0, "CompanyUserUpdate", "CompanyUser", "200", "")
+    app = fmr_route_meta(app, "DELETE", "/v1/companies/{id}/users/{user_id}", RID_COMPANY_USERS_REMOVE(), "", "companies", 0, "", "-", "204", "")
+    app = fmr_route_meta(app, "GET", "/v1/companies/{id}/archive", RID_COMPANY_ARCHIVE(), "", "companies", 0, "", "-", "200", "")
+    app = fmr_route_meta(app, "POST", "/v1/companies/import-archive", RID_COMPANY_IMPORT_ARCHIVE(), "", "companies", 0, "CompanyImportArchive", "CompanyImportResult", "200", "")
+    return app
+}
+
+fn fmr_dispatch_ext(id: i64, ctx: FmrCtx, db: OrmDb) -> ExtDispatch !IO !Net !Random !Time {
+    if id == RID_AUTH_LOGOUT() { return ExtDispatch { handled: 1, out: act_auth_logout(ctx, db)? } }
+    if id == RID_AUTH_CONFIRM_EMAIL() { return ExtDispatch { handled: 1, out: act_auth_confirm_email(ctx, db)? } }
+    if id == RID_AUTH_RESEND_CONFIRM() { return ExtDispatch { handled: 1, out: act_auth_resend_confirmation(ctx, db)? } }
+    if id == RID_ME_PATCH() { return ExtDispatch { handled: 1, out: act_me_name(ctx, db)? } }
+    if id == RID_AUDIT_LOGS() { return ExtDispatch { handled: 1, out: act_audit_index(ctx, db)? } }
+    if id == RID_AUDIT_LOGS_HISTORY() { return ExtDispatch { handled: 1, out: act_audit_entity_history(ctx, db)? } }
+    if id == RID_JOURNAL_PATCH() { return ExtDispatch { handled: 1, out: act_journal_update(ctx, db)? } }
+    if id == RID_MI_PATCH() { return ExtDispatch { handled: 1, out: act_mi_update(ctx, db)? } }
+    if id == RID_PRODUCTS_TRANSLATE() { return ExtDispatch { handled: 1, out: act_products_translate(ctx, db)? } }
+    if id == RID_BANK_FORMATS() { return ExtDispatch { handled: 1, out: act_bank_formats(ctx, db)? } }
+    if id == RID_BANK_BULK_DELETE() { return ExtDispatch { handled: 1, out: act_bank_bulk_delete(ctx, db)? } }
+    if id == RID_BANK_ALLOC_PREVIEW() { return ExtDispatch { handled: 1, out: act_bank_allocate_preview(ctx, db)? } }
+    if id == RID_BANK_BOOK_PREVIEW() { return ExtDispatch { handled: 1, out: act_bank_book_preview(ctx, db)? } }
+    if id == RID_STOCK_REBUILD() { return ExtDispatch { handled: 1, out: act_stock_rebuild(ctx, db)? } }
+    if id == RID_STOCK_WRITEOFF() { return ExtDispatch { handled: 1, out: act_stock_writeoff(ctx, db)? } }
+    if id == RID_SAFT_PREVIEW() { return ExtDispatch { handled: 1, out: act_saft_preview(ctx, db)? } }
+    if id == RID_ADMIN_ACCESS() { return ExtDispatch { handled: 1, out: act_admin_access(ctx, db)? } }
+    if id == RID_ADMIN_LOGIN_EVENTS() { return ExtDispatch { handled: 1, out: act_admin_login_events(ctx, db)? } }
+    if id == RID_ADMIN_REVOKE_SESSIONS() { return ExtDispatch { handled: 1, out: act_admin_revoke_sessions(ctx, db)? } }
+    if id == RID_COMPANY_USERS_INDEX() { return ExtDispatch { handled: 1, out: act_company_users_index(ctx, db)? } }
+    if id == RID_COMPANY_USERS_ADD() { return ExtDispatch { handled: 1, out: act_company_users_add(ctx, db)? } }
+    if id == RID_COMPANY_USERS_UPDATE() { return ExtDispatch { handled: 1, out: act_company_users_update(ctx, db)? } }
+    if id == RID_COMPANY_USERS_REMOVE() { return ExtDispatch { handled: 1, out: act_company_users_remove(ctx, db)? } }
+    if id == RID_COMPANY_ARCHIVE() { return ExtDispatch { handled: 1, out: act_company_archive(ctx, db)? } }
+    if id == RID_COMPANY_IMPORT_ARCHIVE() { return ExtDispatch { handled: 1, out: act_company_import_archive(ctx, db)? } }
+    return ExtDispatch { handled: 0, out: fmr_out(fmr_json(200, "{}"), db) }
+}

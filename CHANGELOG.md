@@ -1,5 +1,40 @@
 # История на версиите — buchnative
 
+## 0.11.0 — 2026-12-21
+
+Паритет на всички останали маршрути от референтното приложение
+`secret/botyaga` (без транспорт/пътни листове) — 0 липсващи маршрута.
+
+- **Производствени разписки** (`/v1/production-receipts`): преглед по месец
+  (продадено/себестойност), CRUD на чернови с редове (продадено, наличност,
+  количество, единична цена, сума, сметки), потвърждаване със статия
+  (Дт складова / Кт разходна и Дт приходна / Кт складова) и връщане в
+  чернова, PDF.
+- **Комплекти** (`/v1/kits`): пакет от стоки (304) или продукция (303) по
+  рецепта; CRUD, редове, потвърждаване/връщане, себестойност, PDF.
+- **Производствени карти** (`/v1/production-cards`): месечна карта с
+  продукти (количество, коефициент, ръчна сума), сметки (материали,
+  производство, преки/непреки), общ дял %, незавършено производство;
+  преглед, потвърждаване/връщане, PDF, закачане на поръчки.
+- **Производствени поръчки**: копиране (`/copy`), закачане/откачане към
+  карта (`/link`, `/unlink`) и PDF.
+- **Админ и фирми**: `GET /v1/admin/access` (потребители × роли × фирми),
+  `GET /v1/admin/login-events`, `POST /v1/admin/users/{id}/revoke-sessions`;
+  потребители на фирма (`/v1/companies/{id}/users` CRUD); архив на фирма
+  (`GET /v1/companies/{id}/archive` — ZIP с `manifest.json` + `data.json`)
+  и импорт в нова фирма (`POST /v1/companies/import-archive`) с remap на
+  ID-тата.
+- **Банка и склад**: `GET /v1/bank-formats`, `POST
+  /v1/bank-transactions/bulk/delete`, `POST
+  /v1/bank-transactions/auto-allocate/preview`, `POST
+  /v1/bank-transactions/{id}/book/preview`; `POST /v1/stock/rebuild`
+  (преизчисляване от партиди), `POST /v1/stock/writeoff`.
+- **Съвместимост**: `POST /v1/auth/logout`, `/confirm-email`,
+  `/resend-confirmation`, `PATCH /v1/me`, `PATCH /v1/journal/{id}`,
+  `PATCH /v1/material-issues/{id}`, `POST /v1/products/translate`
+  (Mistral), `GET /v1/saft/preview` (валидация), `GET /v1/audit-logs` и
+  `/v1/audit-logs/{entity_type}/{entity_id}`.
+
 ## 0.10.3 — 2026-12-21
 
 OSS режим в Съюза (чл.156 ЗДДС) — паритет с референтното приложение
