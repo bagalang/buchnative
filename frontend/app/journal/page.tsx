@@ -11,6 +11,7 @@ import { useI18n } from "../../components/I18nProvider";
 import { RequireAuth } from "../../components/RequireAuth";
 import { IconButton } from "../../components/IconButton";
 import { AccountPicker } from "../../components/AccountPicker";
+import { CounterpartPicker } from "../../components/CounterpartPicker";
 
 interface JournalEntry {
   id: number;
@@ -52,6 +53,8 @@ interface Account {
 interface Counterpart {
   id: number;
   name: string;
+  eik?: string;
+  vat_number?: string;
   counterpart_type: string;
   currency?: string;
 }
@@ -407,13 +410,6 @@ function JournalInner() {
 
 
 
-  const filteredCounterparts = counterparts.filter((c) => {
-    if (String(c.id) === counterpartId) return true;
-    if (tab === "purchase") return c.counterpart_type !== "customer";
-    if (tab === "sales") return c.counterpart_type !== "supplier";
-    return true;
-  });
-
   const docLabel = (en: JournalEntry) => {
     if (en.document_number) return en.document_number;
     if (en.document_type === "manual" || !en.document_type) {
@@ -669,7 +665,7 @@ function JournalInner() {
       {modalOpen && (
         <div className="modal-backdrop" onClick={() => setModalOpen(false)}>
           <div
-            className="card modal modal-lg"
+            className="card modal modal-xl"
             onClick={(e) => e.stopPropagation()}
           >
             <h2 className="modal-title">
@@ -725,13 +721,13 @@ function JournalInner() {
                 </div>
                 <div className="field">
                   <label className="label">{t("journal.counterpart")}</label>
-                  <select
-                    className="select"
-                    value={counterpartId}
-                    onChange={(e) => {
-                      setCounterpartId(e.target.value);
+                  <CounterpartPicker
+                    counterparts={counterparts}
+                    value={Number(counterpartId) || 0}
+                    onChange={(id) => {
+                      setCounterpartId(id ? String(id) : "");
                       // Валутата на контрагента е default за редовете без валута.
-                      const cp = counterparts.find((c) => String(c.id) === e.target.value);
+                      const cp = counterparts.find((c) => c.id === id);
                       const cur = (cp?.currency ?? "EUR").toUpperCase();
                       if (cur && cur !== baseCurrency) {
                         setLines((prev) =>
@@ -740,14 +736,8 @@ function JournalInner() {
                       }
                     }}
                     disabled={loadingEntry}
-                  >
-                    <option value="">—</option>
-                    {filteredCounterparts.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
+                    allowClear
+                  />
                 </div>
                 {tab !== "no_vat" && (
                   <div className="field">
@@ -792,6 +782,10 @@ function JournalInner() {
                   <span>{t("journal.debit")} / {t("journal.credit")}</span>
                   <span>{t("journal.quantity")}</span>
                   {tab !== "no_vat" ? <span>{t("journal.vat_amount")}</span> : null}
+                  <span>{t("journal.currency")}</span>
+                  <span>{t("journal.fx_rate")}</span>
+                  <span>{t("journal.amount")}</span>
+                  <span />
                   <span />
                 </div>
                 {lines.map((l, i) => (
@@ -835,6 +829,44 @@ function JournalInner() {
                         disabled={loadingEntry}
                       />
                     )}
+                    <input
+                      className="input"
+                      placeholder={baseCurrency}
+                      title={t("journal.currency")}
+                      maxLength={3}
+                      value={l.currency}
+                      onChange={(e) =>
+                        setLine(i, "currency", e.target.value.toUpperCase())
+                      }
+                      disabled={loadingEntry || !accountIsCurrency(l.accountId)}
+                    />
+                    <input
+                      className="input"
+                      inputMode="decimal"
+                      placeholder={t("journal.fx_rate")}
+                      title={t("journal.fx_rate")}
+                      value={l.fxRate}
+                      onChange={(e) => setLine(i, "fxRate", e.target.value)}
+                      disabled={loadingEntry || !accountIsCurrency(l.accountId)}
+                    />
+                    <input
+                      className="input journal-value-derived"
+                      inputMode="decimal"
+                      placeholder={t("journal.amount")}
+                      title={t("journal.value_derived_hint")}
+                      value={l.amount}
+                      readOnly
+                      disabled={loadingEntry}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void fetchFxRate(i)}
+                      disabled={loadingEntry || !l.currency || !entryDate}
+                      title={t("journal.fx_fetch")}
+                    >
+                      {t("journal.fx_fetch")}
+                    </button>
                     <button
                       type="button"
                       className="btn btn-danger btn-sm"
@@ -843,46 +875,6 @@ function JournalInner() {
                     >
                       ✕
                     </button>
-                    <div className="journal-fx-row">
-                      <input
-                        className="input"
-                        placeholder={baseCurrency}
-                        title={t("journal.currency")}
-                        maxLength={3}
-                        value={l.currency}
-                        onChange={(e) =>
-                          setLine(i, "currency", e.target.value.toUpperCase())
-                        }
-                        disabled={loadingEntry || !accountIsCurrency(l.accountId)}
-                      />
-                      <input
-                        className="input"
-                        inputMode="decimal"
-                        placeholder={t("journal.fx_rate")}
-                        title={t("journal.fx_rate")}
-                        value={l.fxRate}
-                        onChange={(e) => setLine(i, "fxRate", e.target.value)}
-                        disabled={loadingEntry || !accountIsCurrency(l.accountId)}
-                      />
-                      <input
-                        className="input journal-value-derived"
-                        inputMode="decimal"
-                        placeholder={t("journal.amount")}
-                        title={t("journal.value_derived_hint")}
-                        value={l.amount}
-                        readOnly
-                        disabled={loadingEntry}
-                      />
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => void fetchFxRate(i)}
-                        disabled={loadingEntry || !l.currency || !entryDate}
-                        title={t("journal.fx_fetch")}
-                      >
-                        {t("journal.fx_fetch")}
-                      </button>
-                    </div>
                   </div>
                 ))}
               </div>

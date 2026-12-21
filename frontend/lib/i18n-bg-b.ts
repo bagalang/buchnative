@@ -472,6 +472,8 @@ export const bgB = {
   "journal.tab.purchase": "Покупки",
   "journal.tab.sales": "Продажби",
   "journal.tab.no_vat": "Без ДДС",
+  "journal.counterpart_search": "Търси контрагент по име, ЕИК или ДДС…",
+  "journal.no_counterparts": "Няма намерени контрагенти",
   "journal.counterpart": "Контрагент",
   "journal.document_number": "Документ №",
   "journal.document_date": "Дата на документ",

@@ -471,6 +471,8 @@ export const enB = {
   "journal.tab.purchase": "Purchases",
   "journal.tab.sales": "Sales",
   "journal.tab.no_vat": "Without VAT",
+  "journal.counterpart_search": "Search counterpart by name, EIK or VAT…",
+  "journal.no_counterparts": "No counterparts found",
   "journal.counterpart": "Counterpart",
   "journal.document_number": "Document №",
   "journal.document_date": "Document date",
