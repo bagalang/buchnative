@@ -287,6 +287,7 @@ fn invoice_post_one(db: OrmDb, id: i64, user_sub: str) -> FmrOut !IO !Net !Time 
             let mut rev_pref: i64 = 0
             let mut inv_pref: i64 = 0
             let mut is_inv: i64 = 0
+            let mut auto_wo: i64 = 0
             let mut pname = orm_cell_by(lq, i, "description")
             if pid > 0 {
                 let pq = product_find(db2, pid)?
@@ -298,6 +299,7 @@ fn invoice_post_one(db: OrmDb, id: i64, user_sub: str) -> FmrOut !IO !Net !Time 
                     rev_pref = orm_cell_by_i64(pq, 0, "revenue_account_id")
                     inv_pref = orm_cell_by_i64(pq, 0, "inventory_account_id")
                     is_inv = orm_cell_by_i64(pq, 0, "is_inventory")
+                    auto_wo = orm_cell_by_i64(pq, 0, "auto_write_off")
                     pname = orm_cell_by(pq, 0, "name")
                 }
             }
@@ -311,7 +313,7 @@ fn invoice_post_one(db: OrmDb, id: i64, user_sub: str) -> FmrOut !IO !Net !Time 
             let p2 = post_jl(db2, entry_id, revenue_id, "credit", net, "0", counterpart_id, pid, location_id)?
             if p2.ok == 0 { return act_err_rb(p2.db, 500, p2.err) }
             db2 = p2.db
-            if do_stock == 1 && is_inv == 1 {
+            if do_stock == 1 && is_inv == 1 && auto_wo == 0 {
                 let qty = orm_cell_by(lq, i, "quantity")
                 let issued = inv_issue(db2, pid, qty, method, pname, location_id)?
                 if issued.ok == 0 {
@@ -357,7 +359,9 @@ fn invoice_post_one(db: OrmDb, id: i64, user_sub: str) -> FmrOut !IO !Net !Time 
             let qty = orm_cell_by(lq, i, "quantity")
             let unit_price = orm_cell_by(lq, i, "unit_price")
             let mut purch_pref: i64 = 0
+            let mut exp_pref: i64 = 0
             let mut is_inv: i64 = 0
+            let mut auto_wo: i64 = 0
             let mut fallback = "602"
             let mut role = "expenses"
             if pid > 0 {
@@ -368,7 +372,9 @@ fn invoice_post_one(db: OrmDb, id: i64, user_sub: str) -> FmrOut !IO !Net !Time 
                 db2 = orm_db_q(pq)
                 if orm_nrows(pq) > 0 {
                     purch_pref = orm_cell_by_i64(pq, 0, "inventory_account_id")
+                    exp_pref = orm_cell_by_i64(pq, 0, "expense_account_id")
                     is_inv = orm_cell_by_i64(pq, 0, "is_inventory")
+                    auto_wo = orm_cell_by_i64(pq, 0, "auto_write_off")
                     if is_inv == 1 {
                         fallback = "304"
                         role = "inventory"
@@ -385,7 +391,19 @@ fn invoice_post_one(db: OrmDb, id: i64, user_sub: str) -> FmrOut !IO !Net !Time 
             let p1 = post_jl(db2, entry_id, debit_id, "debit", net, "0", counterpart_id, pid, location_id)?
             if p1.ok == 0 { return act_err_rb(p1.db, 500, p1.err) }
             db2 = p1.db
-            if do_stock == 1 && is_inv == 1 && pid > 0 {
+            if auto_wo == 1 {
+                let eids = vec_new()
+                let re = default_resolve_id(db2, defraw, "expenses", exp_pref, "602", eids)?
+                if vec_len(eids) == 0 { return act_err_rb(re.db, 422, "липсва разходна сметка (602)") }
+                db2 = re.db
+                let eid = vec_get(eids, 0)
+                let e1 = post_jl(db2, entry_id, eid, "debit", net, "0", counterpart_id, pid, location_id)?
+                if e1.ok == 0 { return act_err_rb(e1.db, 500, e1.err) }
+                let e2 = post_jl(e1.db, entry_id, debit_id, "credit", net, "0", counterpart_id, pid, location_id)?
+                if e2.ok == 0 { return act_err_rb(e2.db, 500, e2.err) }
+                db2 = e2.db
+            }
+            if do_stock == 1 && is_inv == 1 && pid > 0 && auto_wo == 0 {
                 let rec = inv_receive(db2, pid, id, orm_cell_by_i64(lq, i, "id"), issue_date, qty, unit_price, location_id)?
                 if rec.ok == 0 {
                     return act_err_rb(rec.db, 422, rec.err)

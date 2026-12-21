@@ -1,0 +1,248 @@
+// actions/products_rules.baga — правила за артикул като в botyaga:
+// вид запас, КН8 име, сметки по подразбиране (302/706/601), автоматично
+// изписване и уникален/автоматичен код.
+
+import "../models/account.baga"
+import "../models/product.baga"
+import "../models/saft_nom.baga"
+import "../models/cn8.baga"
+import "ormbaga/orm.baga"
+import "std/str/str.baga"
+
+struct ProdAcc {
+    ok: i64,
+    db: OrmDb,
+    id: i64,
+    err: str
+}
+
+fn prod_acc_fail(db: OrmDb, err: str) -> ProdAcc {
+    return ProdAcc { ok: 0, db: db, id: 0, err: err }
+}
+
+fn prod_catalog_account_name(number: str) -> str {
+    let rows = saft_nra_account_rows()
+    let mut i: i64 = 0
+    while i < vec_len(rows) {
+        let p = str_split(vec_get(rows, i), "|")
+        if vec_len(p) > 1 && vec_get(p, 0) == number {
+            return vec_get(p, 1)
+        }
+        i = i + 1
+    }
+    return number
+}
+
+fn prod_account_ensure(db: OrmDb, number: str) -> ProdAcc !IO !Net !Time {
+    let q = account_by_number(db, number)?
+    if orm_ok_q(q) == 0 {
+        return prod_acc_fail(orm_db_q(q), orm_err_q(q))
+    }
+    if orm_nrows(q) > 0 {
+        return ProdAcc { ok: 1, db: orm_db_q(q), id: orm_cell_by_i64(q, 0, "id"), err: "" }
+    }
+    let name = prod_catalog_account_name(number)
+    let ins = account_create(db, number, name, number, "none", 0, 0, 1)?
+    if orm_ok_q(ins) == 0 {
+        return prod_acc_fail(orm_db_q(ins), orm_err_q(ins))
+    }
+    let q2 = account_by_number(orm_db_q(ins), number)?
+    if orm_ok_q(q2) == 0 {
+        return prod_acc_fail(orm_db_q(q2), orm_err_q(q2))
+    }
+    if orm_nrows(q2) < 1 {
+        return prod_acc_fail(orm_db_q(q2), "сметката не е създадена")
+    }
+    return ProdAcc { ok: 1, db: orm_db_q(q2), id: orm_cell_by_i64(q2, 0, "id"), err: "" }
+}
+
+fn prod_type_valid(t: str) -> i64 {
+    if t == "10" || t == "20" || t == "30" || t == "40" || t == "50" {
+        return 1
+    }
+    return 0
+}
+
+struct ProdFinish {
+    ok: i64,
+    status: i64,
+    err: str,
+    db: OrmDb,
+    inv_acc: i64,
+    rev_acc: i64,
+    exp_acc: i64,
+    product_type: str,
+    is_service: i64,
+    is_inventory: i64,
+    auto_write_off: i64,
+    cn8_code: str,
+    cn8_name: str
+}
+
+fn prod_finish_bad(db: OrmDb, status: i64, err: str) -> ProdFinish {
+    return ProdFinish {
+        ok: 0, status: status, err: err, db: db,
+        inv_acc: 0, rev_acc: 0, exp_acc: 0, product_type: "",
+        is_service: 0, is_inventory: 0, auto_write_off: 0,
+        cn8_code: "", cn8_name: ""
+    }
+}
+
+fn prod_finish(db_in: OrmDb, is_service_in: i64, is_inventory_in: i64, product_type_in: str, inv_in: i64, rev_in: i64, exp_in: i64, auto_in: i64, cn8_code_in: str, cn8_name_in: str) -> ProdFinish !IO !Net !Time {
+    let mut db = db_in
+    let mut ptype = str_trim(product_type_in)
+    let mut is_svc = is_service_in
+    let mut is_inv = is_inventory_in
+    if is_svc == 1 {
+        is_inv = 0
+    }
+    let mut inv = inv_in
+    let mut rev = rev_in
+    let mut exp = exp_in
+    if is_svc == 0 && ptype == "10" {
+        if inv <= 0 {
+            let a = prod_account_ensure(db, "302")?
+            if a.ok == 0 { return prod_finish_bad(a.db, 500, a.err) }
+            db = a.db
+            inv = a.id
+        }
+        if rev <= 0 {
+            let a = prod_account_ensure(db, "706")?
+            if a.ok == 0 { return prod_finish_bad(a.db, 500, a.err) }
+            db = a.db
+            rev = a.id
+        }
+        if exp <= 0 {
+            let a = prod_account_ensure(db, "601")?
+            if a.ok == 0 { return prod_finish_bad(a.db, 500, a.err) }
+            db = a.db
+            exp = a.id
+        }
+    }
+    let mut auto = auto_in
+    if is_svc == 1 {
+        is_svc = 1
+        is_inv = 0
+        ptype = ""
+        exp = 0
+        auto = 0
+    } else {
+        if ptype == "10" {
+            is_inv = 1
+        }
+        if is_inv != 0 {
+            is_inv = 1
+            if prod_type_valid(ptype) == 0 {
+                ptype = "30"
+            }
+        } else {
+            if ptype != "" && prod_type_valid(ptype) == 0 {
+                ptype = ""
+            }
+        }
+        if ptype != "10" || is_inv == 0 {
+            auto = 0
+        }
+    }
+    if auto == 1 && (exp <= 0 || inv <= 0) {
+        return prod_finish_bad(db, 422, "за автоматично изписване са нужни сметка на материалите и сметка за изписване")
+    }
+    let mut ids = vec_new()
+    vec_push(ids, inv)
+    vec_push(ids, rev)
+    vec_push(ids, exp)
+    let mut i: i64 = 0
+    while i < vec_len(ids) {
+        let aid = vec_get(ids, i)
+        if aid > 0 {
+            let q = account_find(db, aid)?
+            if orm_ok_q(q) == 0 {
+                return prod_finish_bad(orm_db_q(q), 500, orm_err_q(q))
+            }
+            if orm_nrows(q) < 1 {
+                return prod_finish_bad(orm_db_q(q), 422, concat("липсва сметка с id ", int_to_str(aid)))
+            }
+            db = orm_db_q(q)
+        }
+        i = i + 1
+    }
+    let mut cn8c = str_trim(cn8_code_in)
+    let mut cn8n = str_trim(cn8_name_in)
+    if is_svc == 1 && cn8c == "" {
+        cn8c = "00000000"
+    }
+    if cn8c != "" && cn8n == "" {
+        cn8n = cn8_name_of(cn8c)
+    }
+    if cn8c == "" {
+        cn8n = ""
+    }
+    return ProdFinish {
+        ok: 1, status: 200, err: "", db: db,
+        inv_acc: inv, rev_acc: rev, exp_acc: exp, product_type: ptype,
+        is_service: is_svc, is_inventory: is_inv, auto_write_off: auto,
+        cn8_code: cn8c, cn8_name: cn8n
+    }
+}
+
+fn prod_code_lower(s: str) -> str {
+    let mut out = ""
+    let mut i: i64 = 0
+    while i < len(s) {
+        let c = char_at(s, i)
+        let mut x = c
+        if c >= 65 && c <= 90 {
+            x = c + 32
+        } else {
+            if c >= 1040 && c <= 1071 {
+                x = c + 32
+            }
+        }
+        out = concat(out, chr(x))
+        i = i + 1
+    }
+    return out
+}
+
+fn prod_code_taken(db: OrmDb, company_id: i64, code: str, except_id: i64) -> i64 !IO !Net {
+    let text = str_trim(code)
+    if text == "" {
+        return 0
+    }
+    let q = product_all_co(db, company_id)?
+    if orm_ok_q(q) == 0 {
+        return 0
+    }
+    let low = prod_code_lower(text)
+    let mut i: i64 = 0
+    while i < orm_nrows(q) {
+        let id = orm_cell_by_i64(q, i, "id")
+        if id != except_id {
+            if prod_code_lower(str_trim(orm_cell_by(q, i, "code"))) == low {
+                return 1
+            }
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn prod_next_code(db: OrmDb, company_id: i64) -> str !IO !Net {
+    let q = product_all_co(db, company_id)?
+    let mut maxc: i64 = 0
+    if orm_ok_q(q) == 1 {
+        let mut i: i64 = 0
+        while i < orm_nrows(q) {
+            let n = parse_int(str_trim(orm_cell_by(q, i, "code")))
+            if n > maxc {
+                maxc = n
+            }
+            i = i + 1
+        }
+    }
+    let mut cand = maxc + 1
+    while prod_code_taken(db, company_id, int_to_str(cand), 0) == 1 {
+        cand = cand + 1
+    }
+    return int_to_str(cand)
+}

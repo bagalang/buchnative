@@ -20,6 +20,7 @@ fn product_to_json(q: OrmQuery, row: i64) -> JObj {
     let mut o = jobj_new()
     o = jobj_i64(o, "id", orm_cell_by_i64(q, row, "id"))
     o = jobj_str(o, "name", orm_cell_by(q, row, "name"))
+    o = jobj_str(o, "name_en", orm_cell_by(q, row, "name_en"))
     o = jobj_str(o, "code", orm_cell_by(q, row, "code"))
     o = jobj_str(o, "description", orm_cell_by(q, row, "description"))
     o = jobj_str(o, "unit", orm_cell_by(q, row, "unit"))
@@ -38,6 +39,13 @@ fn product_to_json(q: OrmQuery, row: i64) -> JObj {
     }
     o = jobj_i64(o, "is_active", act)
     o = jobj_i64(o, "company_id", orm_cell_by_i64(q, row, "company_id"))
+    o = jobj_str(o, "product_type", orm_cell_by(q, row, "product_type"))
+    o = jobj_i64(o, "expense_account_id", orm_cell_by_i64(q, row, "expense_account_id"))
+    let mut awo = orm_cell_by_i64(q, row, "auto_write_off")
+    if orm_cell_by(q, row, "auto_write_off") == "" {
+        awo = 0
+    }
+    o = jobj_i64(o, "auto_write_off", awo)
     o = jobj_str(o, "cn8_code", orm_cell_by(q, row, "cn8_code"))
     o = jobj_str(o, "cn8_name", orm_cell_by(q, row, "cn8_name"))
     let ca = orm_cell_by(q, row, "created_at")
@@ -69,6 +77,10 @@ fn product_cols() -> Vec<str> {
     vec_push(c, "cn8_code")
     vec_push(c, "cn8_name")
     vec_push(c, "created_at")
+    vec_push(c, "name_en")
+    vec_push(c, "product_type")
+    vec_push(c, "expense_account_id")
+    vec_push(c, "auto_write_off")
     return c
 }
 
@@ -103,10 +115,14 @@ fn product_ins_cols() -> Vec<str> {
     vec_push(cols, "company_id")
     vec_push(cols, "cn8_code")
     vec_push(cols, "cn8_name")
+    vec_push(cols, "name_en")
+    vec_push(cols, "product_type")
+    vec_push(cols, "expense_account_id")
+    vec_push(cols, "auto_write_off")
     return cols
 }
 
-fn product_vals(name: str, code: str, description: str, unit: str, price: str, cost_price: str, vat_rate: str, is_service: i64, is_inventory: i64, inventory_account_id: i64, revenue_account_id: i64, stock_quantity: str, stock_value: str, is_active: i64, company_id: i64, cn8_code: str, cn8_name: str) -> Vec<str> {
+fn product_vals(name: str, name_en: str, code: str, description: str, unit: str, price: str, cost_price: str, vat_rate: str, is_service: i64, is_inventory: i64, inventory_account_id: i64, revenue_account_id: i64, expense_account_id: i64, auto_write_off: i64, stock_quantity: str, stock_value: str, is_active: i64, company_id: i64, product_type: str, cn8_code: str, cn8_name: str) -> Vec<str> {
     let vals = vec_new()
     vec_push(vals, name)
     vec_push(vals, code)
@@ -125,13 +141,17 @@ fn product_vals(name: str, code: str, description: str, unit: str, price: str, c
     vec_push(vals, int_to_str(company_id))
     vec_push(vals, cn8_code)
     vec_push(vals, cn8_name)
+    vec_push(vals, name_en)
+    vec_push(vals, product_type)
+    vec_push(vals, int_to_str(expense_account_id))
+    vec_push(vals, int_to_str(auto_write_off))
     return vals
 }
 
-fn product_create(db: OrmDb, name: str, code: str, description: str, unit: str, price: str, cost_price: str, vat_rate: str, is_service: i64, is_inventory: i64, inventory_account_id: i64, revenue_account_id: i64, stock_quantity: str, stock_value: str, is_active: i64, company_id: i64, cn8_code: str, cn8_name: str) -> OrmExec !IO !Net !Time {
+fn product_create_full(db: OrmDb, name: str, name_en: str, code: str, description: str, unit: str, price: str, cost_price: str, vat_rate: str, is_service: i64, is_inventory: i64, inventory_account_id: i64, revenue_account_id: i64, expense_account_id: i64, auto_write_off: i64, stock_quantity: str, stock_value: str, is_active: i64, company_id: i64, product_type: str, cn8_code: str, cn8_name: str) -> OrmExec !IO !Net !Time {
     let cols = product_ins_cols()
     vec_push(cols, "created_at")
-    let vals = product_vals(name, code, description, unit, price, cost_price, vat_rate, is_service, is_inventory, inventory_account_id, revenue_account_id, stock_quantity, stock_value, is_active, company_id, cn8_code, cn8_name)
+    let vals = product_vals(name, name_en, code, description, unit, price, cost_price, vat_rate, is_service, is_inventory, inventory_account_id, revenue_account_id, expense_account_id, auto_write_off, stock_quantity, stock_value, is_active, company_id, product_type, cn8_code, cn8_name)
     vec_push(vals, kv_now_iso()?)
     let nulls: Vec<i64> = vec_new()
     let mut i: i64 = 0
@@ -140,6 +160,10 @@ fn product_create(db: OrmDb, name: str, code: str, description: str, unit: str, 
         i = i + 1
     }
     return kv_insert_exec(db, product_table(), cols, vals, nulls)?
+}
+
+fn product_create(db: OrmDb, name: str, code: str, description: str, unit: str, price: str, cost_price: str, vat_rate: str, is_service: i64, is_inventory: i64, inventory_account_id: i64, revenue_account_id: i64, stock_quantity: str, stock_value: str, is_active: i64, company_id: i64, cn8_code: str, cn8_name: str) -> OrmExec !IO !Net !Time {
+    return product_create_full(db, name, "", code, description, unit, price, cost_price, vat_rate, is_service, is_inventory, inventory_account_id, revenue_account_id, 0, 0, stock_quantity, stock_value, is_active, company_id, "", cn8_code, cn8_name)?
 }
 
 fn product_delete(db: OrmDb, id: i64) -> OrmExec !IO !Net {

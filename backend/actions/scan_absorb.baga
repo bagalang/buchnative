@@ -1,0 +1,363 @@
+// actions/scan_absorb.baga — разпределяне на ДДС в стойността на редовете
+// при нерегистрирана по ДДС фирма (порт на Botyaga.Pnmap.Absorb) +
+// проверка дали фирмата е ДДС регистрирана.
+
+import "../models/company.baga"
+import "fmrbaga/jsonx.baga"
+import "ormbaga/orm.baga"
+import "std/str/str.baga"
+import "bagadecimal/src/decimal.baga"
+
+struct ScanCoVat {
+    db: OrmDb,
+    vat_registered: i64
+}
+
+fn scan_company_vat_registered(db: OrmDb, company_id: i64) -> ScanCoVat !IO !Net {
+    let cq = company_find(db, company_id)?
+    if orm_ok_q(cq) == 0 || orm_nrows(cq) < 1 {
+        return ScanCoVat { db: orm_db_q(cq), vat_registered: 0 }
+    }
+    let flag = orm_cell_by_i64(cq, 0, "is_vat_registered")
+    let vat = str_trim(orm_cell_by(cq, 0, "vat_number"))
+    let mut reg: i64 = 0
+    if flag == 1 && vat != "" {
+        reg = 1
+    }
+    return ScanCoVat { db: orm_db_q(cq), vat_registered: reg }
+}
+
+fn scan_cents(raw: str) -> i64 {
+    let mut s = str_replace(str_trim(raw), ",", ".")
+    s = str_replace(s, " ", "")
+    if s == "" {
+        return 0
+    }
+    let mut neg: i64 = 0
+    let mut t = s
+    if byte_at(t, 0) == 45 {
+        neg = 1
+        t = substr(t, 1, len(t))
+    }
+    let dot = str_find(t, ".")
+    let mut whole = t
+    let mut frac = ""
+    if dot >= 0 {
+        whole = substr(t, 0, dot)
+        frac = substr(t, dot + 1, len(t))
+    }
+    let mut w: i64 = 0
+    let mut i: i64 = 0
+    while i < len(whole) {
+        let b = byte_at(whole, i)
+        if b >= 48 && b <= 57 {
+            w = w * 10 + (b - 48)
+        }
+        i = i + 1
+    }
+    let mut d1: i64 = 0
+    let mut d2: i64 = 0
+    if len(frac) > 0 {
+        d1 = byte_at(frac, 0) - 48
+    }
+    if len(frac) > 1 {
+        d2 = byte_at(frac, 1) - 48
+    }
+    let mut c = w * 100 + d1 * 10 + d2
+    if len(frac) > 2 {
+        if byte_at(frac, 2) >= 53 {
+            c = c + 1
+        }
+    }
+    if neg == 1 {
+        return 0 - c
+    }
+    return c
+}
+
+fn scan_cents_str(c: i64) -> str {
+    let mut x = c
+    let mut neg: i64 = 0
+    if x < 0 {
+        neg = 1
+        x = 0 - x
+    }
+    let w = x / 100
+    let r = x - w * 100
+    let mut frac = int_to_str(r)
+    if r < 10 {
+        frac = concat("0", frac)
+    }
+    let s = concat(int_to_str(w), concat(".", frac))
+    if neg == 1 {
+        return concat("-", s)
+    }
+    return s
+}
+
+fn scan_dec_i64(d: Decimal) -> i64 {
+    let r = dec_round_dp(d, 0)
+    if r.ok == 0 {
+        return 0
+    }
+    return parse_int(dec_to_string(r.value))
+}
+
+fn scan_line_str(d: JsonDoc, obj: i64, key: str, def: str) -> str {
+    let n = json_get(d, obj, key)
+    if n < 0 {
+        return def
+    }
+    let t = json_tag(d, n)
+    if t == 4 || t == 3 {
+        return str_trim(json_str(d, n))
+    }
+    return def
+}
+
+fn scan_line_net_cents(d: JsonDoc, obj: i64, net_s: str) -> i64 {
+    if net_s != "" {
+        return scan_cents(net_s)
+    }
+    let qs = scan_line_str(d, obj, "quantity", "1")
+    let mut q = dec_parse(qs)
+    if q.ok == 0 || dec_is_zero(q.value) == 1 {
+        q = dec_parse("1")
+    }
+    let up = dec_parse(scan_line_str(d, obj, "unit_price", "0"))
+    if q.ok == 0 || up.ok == 0 {
+        return 0
+    }
+    let m = dec_mul(q.value, up.value)
+    if m.ok == 0 {
+        return 0
+    }
+    return scan_dec_i64(m.value)
+}
+
+fn scan_line_vat_rate_cents(net_c: i64, vr: str) -> i64 {
+    let rd = dec_parse(vr)
+    let hundred = dec_parse("100")
+    if rd.ok == 0 || hundred.ok == 0 {
+        return 0
+    }
+    let rate = dec_div(rd.value, hundred.value)
+    if rate.ok == 0 {
+        return 0
+    }
+    let netd = dec_from_i64(net_c)
+    let v = dec_mul(netd, rate.value)
+    if v.ok == 0 {
+        return 0
+    }
+    return scan_dec_i64(v.value)
+}
+
+struct ScanLineC {
+    net: i64,
+    gross: i64
+}
+
+fn scan_line_amounts(d: JsonDoc, obj: i64) -> ScanLineC {
+    let net_s = scan_line_str(d, obj, "net_amount", "")
+    let vat_s = scan_line_str(d, obj, "vat_amount", "")
+    let tot_s = scan_line_str(d, obj, "total_amount", "")
+    let rate_s = scan_line_str(d, obj, "vat_rate", "0")
+    let net_c = scan_line_net_cents(d, obj, net_s)
+    let tot_c0 = scan_cents(tot_s)
+    let vat_c0 = scan_cents(vat_s)
+    let mut vat_c = vat_c0
+    if vat_s == "" {
+        if tot_s != "" && tot_c0 != 0 && net_c != 0 {
+            vat_c = tot_c0 - net_c
+        } else {
+            vat_c = scan_line_vat_rate_cents(net_c, rate_s)
+        }
+    }
+    let mut tot_c = net_c + vat_c
+    if tot_s != "" && tot_c0 != 0 {
+        tot_c = tot_c0
+    }
+    return ScanLineC { net: net_c, gross: tot_c }
+}
+
+fn scan_absorb_unit_price(g_cents: i64, qty_s: str, g_str: str) -> str {
+    let qd = dec_parse(qty_s)
+    if qd.ok == 0 || dec_cmp(qd.value, dec_zero()) <= 0 {
+        return g_str
+    }
+    let gd = dec_parse(g_str)
+    if gd.ok == 0 {
+        return g_str
+    }
+    let d = dec_div_scale(gd.value, qd.value, 2)
+    if d.ok == 0 {
+        return g_str
+    }
+    let c = scan_cents(dec_to_string(d.value))
+    if c == 0 && g_cents != 0 {
+        return g_str
+    }
+    return scan_cents_str(c)
+}
+
+fn scan_absorb_rewrite_line(raw: str, g_cents: i64) -> str {
+    let parsed = jbody_parse_str(raw)
+    if parsed.ok == 0 || json_tag(parsed.doc, parsed.root) != 6 {
+        return raw
+    }
+    let d = parsed.doc
+    let root = parsed.root
+    let g_str = scan_cents_str(g_cents)
+    let qty = scan_line_str(d, root, "quantity", "1")
+    let mut qty_s = qty
+    if qty_s == "" {
+        qty_s = "1"
+    }
+    let up = scan_absorb_unit_price(g_cents, qty_s, g_str)
+    let mut o = jobj_new()
+    o = jobj_str(o, "description", scan_line_str(d, root, "description", ""))
+    let pid = json_get(d, root, "product_id")
+    if pid >= 0 && json_tag(d, pid) == 3 {
+        o = jobj_i64(o, "product_id", parse_int(json_str(d, pid)))
+    }
+    let sc = scan_line_str(d, root, "seller_code", "")
+    if sc != "" {
+        o = jobj_str(o, "seller_code", sc)
+    }
+    o = jobj_str(o, "quantity", qty_s)
+    o = jobj_str(o, "unit", scan_line_str(d, root, "unit", "C62"))
+    o = jobj_str(o, "unit_price", up)
+    o = jobj_str(o, "vat_rate", "0")
+    o = jobj_str(o, "net_amount", g_str)
+    o = jobj_str(o, "vat_amount", "0.00")
+    o = jobj_str(o, "total_amount", g_str)
+    return jobj_encode(o)
+}
+
+fn scan_zero_vat_line(raw: str) -> str {
+    let parsed = jbody_parse_str(raw)
+    if parsed.ok == 0 || json_tag(parsed.doc, parsed.root) != 6 {
+        return raw
+    }
+    let d = parsed.doc
+    let root = parsed.root
+    let net = scan_line_str(d, root, "net_amount", "0.00")
+    let mut o = jobj_new()
+    o = jobj_str(o, "description", scan_line_str(d, root, "description", ""))
+    let pid = json_get(d, root, "product_id")
+    if pid >= 0 && json_tag(d, pid) == 3 {
+        o = jobj_i64(o, "product_id", parse_int(json_str(d, pid)))
+    }
+    let sc = scan_line_str(d, root, "seller_code", "")
+    if sc != "" {
+        o = jobj_str(o, "seller_code", sc)
+    }
+    o = jobj_str(o, "quantity", scan_line_str(d, root, "quantity", "1"))
+    o = jobj_str(o, "unit", scan_line_str(d, root, "unit", "C62"))
+    o = jobj_str(o, "unit_price", scan_line_str(d, root, "unit_price", "0"))
+    o = jobj_str(o, "vat_rate", "0")
+    o = jobj_str(o, "net_amount", net)
+    o = jobj_str(o, "vat_amount", "0.00")
+    o = jobj_str(o, "total_amount", net)
+    return jobj_encode(o)
+}
+
+struct ScanAbsorbRes {
+    ok: i64,
+    lines: JArr,
+    total_net: str,
+    total_amount: str
+}
+
+fn scan_absorb_lines(lines: JArr, doc_net: str, doc_vat: str, doc_total: str) -> ScanAbsorbRes {
+    let n = vec_len(lines.items)
+    let mut nets: Vec<i64> = vec_new()
+    let mut gross: Vec<i64> = vec_new()
+    let mut i: i64 = 0
+    let mut sum_net: i64 = 0
+    let mut sum_gross: i64 = 0
+    while i < n {
+        let raw = vec_get(lines.items, i)
+        let p = jbody_parse_str(raw)
+        if p.ok == 1 && json_tag(p.doc, p.root) == 6 {
+            let a = scan_line_amounts(p.doc, p.root)
+            vec_push(nets, a.net)
+            vec_push(gross, a.gross)
+            sum_net = sum_net + a.net
+            sum_gross = sum_gross + a.gross
+        } else {
+            vec_push(nets, 0)
+            vec_push(gross, 0)
+        }
+        i = i + 1
+    }
+    let doc_tot_c = scan_cents(doc_total)
+    let doc_net_c = scan_cents(doc_net)
+    let doc_vat_c = scan_cents(doc_vat)
+    let mut target = sum_gross
+    if doc_tot_c != 0 {
+        target = doc_tot_c
+    } else {
+        if doc_net_c != 0 || doc_vat_c != 0 {
+            target = doc_net_c + doc_vat_c
+        }
+    }
+    if n == 0 {
+        let m = scan_cents_str(target)
+        return ScanAbsorbRes { ok: 1, lines: jarr_new(), total_net: m, total_amount: m }
+    }
+    if sum_gross == sum_net && target > sum_net && sum_net != 0 {
+        let extra = target - sum_net
+        let mut half = sum_net / 2
+        if half < 0 {
+            half = 0 - half
+        }
+        let mut acc: i64 = 0
+        i = 0
+        while i < n {
+            let net_i = vec_get(nets, i)
+            let mut share: i64 = extra - acc
+            if i + 1 < n {
+                share = (extra * net_i + half) / sum_net
+                acc = acc + share
+            }
+            vec_set(gross, i, net_i + share)
+            i = i + 1
+        }
+        sum_gross = 0
+        i = 0
+        while i < n {
+            sum_gross = sum_gross + vec_get(gross, i)
+            i = i + 1
+        }
+    }
+    if target != 0 && sum_gross != target {
+        let diff = target - sum_gross
+        let last = vec_get(gross, n - 1)
+        if last + diff >= 0 {
+            vec_set(gross, n - 1, last + diff)
+        }
+    }
+    let mut final_sum: i64 = 0
+    let mut out = jarr_new()
+    i = 0
+    while i < n {
+        let g = vec_get(gross, i)
+        final_sum = final_sum + g
+        out = jarr_raw(out, scan_absorb_rewrite_line(vec_get(lines.items, i), g))
+        i = i + 1
+    }
+    let fs = scan_cents_str(final_sum)
+    return ScanAbsorbRes { ok: 1, lines: out, total_net: fs, total_amount: fs }
+}
+
+fn scan_zero_vat_lines(lines: JArr) -> JArr {
+    let mut out = jarr_new()
+    let mut i: i64 = 0
+    while i < vec_len(lines.items) {
+        out = jarr_raw(out, scan_zero_vat_line(vec_get(lines.items, i)))
+        i = i + 1
+    }
+    return out
+}

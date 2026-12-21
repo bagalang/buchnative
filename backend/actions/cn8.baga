@@ -4,6 +4,7 @@
 // е намеритичен — резултатът е за подсказка, не за деклариране.
 
 import "../models/cn8.baga"
+import "../models/cn8_suggest.baga"
 import "acl.baga"
 import "fmrbaga/app.baga"
 import "fmrbaga/ctx.baga"
@@ -11,6 +12,38 @@ import "fmrbaga/action.baga"
 import "fmrbaga/jsonx.baga"
 import "ormbaga/orm.baga"
 import "std/str/str.baga"
+
+fn cn8_act_flag(d: JsonDoc, obj: i64, key: str) -> i64 {
+    let n = json_get(d, obj, key)
+    if n < 0 {
+        return 0
+    }
+    let t = json_tag(d, n)
+    if t == 2 {
+        return 1
+    }
+    if t == 3 {
+        return parse_int(json_str(d, n))
+    }
+    return 0
+}
+
+fn cn8_rows_json(rows: Vec<str>) -> JArr {
+    let mut arr = jarr_new()
+    let mut i: i64 = 0
+    while i < vec_len(rows) {
+        let line = vec_get(rows, i)
+        let bar = str_find(line, "|")
+        let code = substr(line, 0, bar)
+        let name = substr(line, bar + 1, len(line))
+        let mut o = jobj_new()
+        o = jobj_str(o, "code", code)
+        o = jobj_str(o, "name", name)
+        arr = jarr_obj(arr, o)
+        i = i + 1
+    }
+    return arr
+}
 
 fn act_cn8_suggest(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
     let auth = act_require_perm(ctx, db, "accounting:read")?
@@ -25,30 +58,55 @@ fn act_cn8_suggest(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
     if b.ok == 0 {
         return act_err(db, 400, b.err)
     }
-    let f = jreq_str(b.doc, b.root, "q")
-    let q = str_trim(f.val)
-    if q == "" {
-        let mut o = jobj_new()
-        o = jobj_raw(o, "items", "[]")
-        o = jobj_i64(o, "count", 0)
-        return act_ok(db, o)
+    let d = b.doc
+    let root = b.root
+    let name = str_trim(jopt_str(d, root, "name", "").val)
+    let desc = str_trim(jopt_str(d, root, "description", "").val)
+    let combined = str_trim(concat(concat(name, " "), desc))
+    if combined == "" {
+        let q = str_trim(jopt_str(d, root, "q", "").val)
+        let rows = cn8_search(q)
+        let mut out = jobj_new()
+        out = jobj_raw(out, "items", jarr_encode(cn8_rows_json(rows)))
+        out = jobj_i64(out, "count", vec_len(rows))
+        return act_ok(db, out)
     }
-    let rows = cn8_search(q)
-    let mut arr = jarr_new()
-    let mut i: i64 = 0
-    while i < vec_len(rows) {
-        let line = vec_get(rows, i)
-        let bar = str_find(line, "|")
-        let code = substr(line, 0, bar)
-        let name = substr(line, bar + 1, len(line))
-        let mut o = jobj_new()
-        o = jobj_str(o, "code", code)
-        o = jobj_str(o, "name", name)
-        arr = jarr_obj(arr, o)
-        i = i + 1
+    let cur_unit = str_trim(jopt_str(d, root, "unit", "").val)
+    let cur_type = str_trim(jopt_str(d, root, "product_type", "").val)
+    let flag = cn8_act_flag(d, root, "is_service")
+    let is_svc = cn8_sug_is_service(combined, flag)
+    let rows = cn8_sug_rows(combined)
+    let mut chosen_code = ""
+    let mut chosen_name = ""
+    let mut cand_rows: Vec<str> = vec_new()
+    if vec_len(rows) > 0 {
+        let first = vec_get(rows, 0)
+        let bar = str_find(first, "|")
+        chosen_code = substr(first, 0, bar)
+        chosen_name = substr(first, bar + 1, len(first))
+        cand_rows = rows
+    } else {
+        if is_svc == 1 {
+            chosen_code = "00000000"
+            chosen_name = cn8_name_of(chosen_code)
+            vec_push(cand_rows, concat(chosen_code, concat("|", chosen_name)))
+        }
     }
-    let mut out = jobj_new()
-    out = jobj_raw(out, "items", jarr_encode(arr))
-    out = jobj_i64(out, "count", vec_len(rows))
-    return act_ok(db, out)
+    let mut unit_s = cn8_sug_unit(combined, is_svc, cur_unit)
+    if cn8_sug_known_unit(unit_s) == 0 {
+        unit_s = cn8_sug_unit(combined, is_svc, "")
+    }
+    let mut ptype = cn8_sug_type(combined, is_svc, cur_type)
+    if is_svc == 1 {
+        ptype = ""
+    }
+    let mut o = jobj_new()
+    o = jobj_str(o, "cn8_code", chosen_code)
+    o = jobj_str(o, "cn8_name", chosen_name)
+    o = jobj_str(o, "unit", unit_s)
+    o = jobj_str(o, "product_type", ptype)
+    o = jobj_bool(o, "is_service", is_svc)
+    o = jobj_str(o, "source", "catalog")
+    o = jobj_raw(o, "candidates", jarr_encode(cn8_rows_json(cand_rows)))
+    return act_ok(db, o)
 }

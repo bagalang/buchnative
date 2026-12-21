@@ -1,7 +1,19 @@
 "use client";
 
+import { useState } from "react";
+import { api } from "../lib/api";
 import { unitLabel, UnitOfMeasure } from "../lib/units";
-import { InvoiceFormCounterpart, InvoiceFormProduct } from "./invoiceFormTypes";
+import {
+  InvoiceFormAccount,
+  InvoiceFormCounterpart,
+  InvoiceFormProduct,
+} from "./invoiceFormTypes";
+import {
+  ProductForm,
+  ProductFormValues,
+  emptyProductForm,
+  productPayload,
+} from "./ProductForm";
 
 export function InvoiceFormPickers({
   t,
@@ -18,6 +30,9 @@ export function InvoiceFormPickers({
   filteredProducts,
   pickProduct,
   units,
+  accounts,
+  onProductCreated,
+  initialDescription,
 }: {
   t: (k: string) => string;
   cpOpen: boolean;
@@ -33,7 +48,33 @@ export function InvoiceFormPickers({
   filteredProducts: InvoiceFormProduct[];
   pickProduct: (i: number, p: InvoiceFormProduct) => void;
   units: UnitOfMeasure[];
+  accounts: InvoiceFormAccount[];
+  onProductCreated: (lineIdx: number, p: InvoiceFormProduct) => void;
+  initialDescription?: string;
 }) {
+  const [addingProduct, setAddingProduct] = useState(false);
+  const [initial, setInitial] = useState<ProductFormValues>(emptyProductForm);
+
+  const closeItemModal = () => {
+    setItemOpenFor(null);
+    setAddingProduct(false);
+  };
+
+  const openAddForm = () => {
+    setInitial({
+      ...emptyProductForm,
+      name: itemQuery.trim() || initialDescription?.trim() || "",
+    });
+    setAddingProduct(true);
+  };
+
+  const submitProduct = async (values: ProductFormValues) => {
+    if (itemOpenFor === null) return;
+    const created = await api.post<InvoiceFormProduct>("/v1/products", productPayload(values));
+    setAddingProduct(false);
+    onProductCreated(itemOpenFor, created);
+  };
+
   return (
     <>
       {cpOpen && (
@@ -74,41 +115,75 @@ export function InvoiceFormPickers({
       )}
 
       {itemOpenFor !== null && (
-        <div className="modal-backdrop" onClick={() => setItemOpenFor(null)}>
-          <div className="card modal picker-modal" onClick={(e) => e.stopPropagation()}>
-            <h2 className="modal-title">{t("invoices.pick_item")}</h2>
-            <input
-              className="input"
-              autoFocus
-              value={itemQuery}
-              onChange={(e) => setItemQuery(e.target.value)}
-              placeholder={t("invoices.search")}
-            />
-            <div className="picker-list">
-              {filteredProducts.map((p) => (
-                <button
-                  type="button"
-                  key={p.id}
-                  className="picker-item"
-                  onClick={() => pickProduct(itemOpenFor, p)}
-                >
-                  <b>
-                    {p.code ? `${p.code} — ` : ""}
-                    {p.name}
-                  </b>
-                  <span className="muted">
-                    {p.price} / {unitLabel(p.unit || "C62", units)} · ДДС {p.vat_rate}%
-                  </span>
-                </button>
-              ))}
-              {filteredProducts.length === 0 && (
-                <div className="muted">{t("common.empty")}</div>
-              )}
-            </div>
+        <div className="modal-backdrop" onClick={closeItemModal}>
+          <div
+            className="card modal picker-modal"
+            style={addingProduct ? { maxWidth: 900 } : undefined}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 className="modal-title">
+              {addingProduct ? t("common.create") : t("invoices.pick_item")}
+            </h2>
+            {!addingProduct ? (
+              <>
+                <input
+                  className="input"
+                  autoFocus
+                  value={itemQuery}
+                  onChange={(e) => setItemQuery(e.target.value)}
+                  placeholder={t("invoices.search")}
+                />
+                <div className="picker-list">
+                  {filteredProducts.map((p) => (
+                    <button
+                      type="button"
+                      key={p.id}
+                      className="picker-item"
+                      onClick={() => pickProduct(itemOpenFor, p)}
+                    >
+                      <b>
+                        {p.code ? `${p.code} — ` : ""}
+                        {p.name}
+                      </b>
+                      <span className="muted">
+                        {p.price} / {unitLabel(p.unit || "C62", units)} · ДДС {p.vat_rate}%
+                      </span>
+                    </button>
+                  ))}
+                  {filteredProducts.length === 0 && (
+                    <div className="muted">{t("common.empty")}</div>
+                  )}
+                </div>
+                <div className="form-actions" style={{ marginTop: 12 }}>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={closeItemModal}
+                  >
+                    {t("common.cancel")}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={openAddForm}
+                  >
+                    + {t("scan.add_product")}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <ProductForm
+                accounts={accounts}
+                units={units}
+                initial={initial}
+                onSubmit={submitProduct}
+                onCancel={() => setAddingProduct(false)}
+                cancelLabel={t("common.back")}
+              />
+            )}
           </div>
         </div>
       )}
-
     </>
   );
 }

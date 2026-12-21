@@ -23,6 +23,7 @@ struct ScanResult {
     total_vat_amount: str,
     total_amount: str,
     ocr_text: str,
+    pages_scanned: i64,
     lines: JArr
 }
 
@@ -42,6 +43,7 @@ fn scan_result_err(err: str) -> ScanResult {
         total_vat_amount: "0",
         total_amount: "0",
         ocr_text: "",
+        pages_scanned: 0,
         lines: jarr_new()
     }
 }
@@ -162,19 +164,31 @@ fn mistral_auth_headers(api_key: str) -> Map<str, str> {
     return headers
 }
 
-fn ocr_pages_markdown(body: str) -> str {
+struct ScanOcrText {
+    text: str,
+    count: i64
+}
+
+fn ocr_pages_markdown(body: str, multipage: i64) -> ScanOcrText {
     let parsed = jbody_parse_str(body)
     if parsed.ok == 0 {
-        return ""
+        return ScanOcrText { text: "", count: 0 }
     }
     let pages = json_get(parsed.doc, parsed.root, "pages")
     if pages < 0 || json_tag(parsed.doc, pages) != 5 {
-        return ""
+        return ScanOcrText { text: "", count: 0 }
+    }
+    let total = json_count(parsed.doc, pages)
+    let mut limit: i64 = 1
+    if multipage == 1 {
+        limit = total
+    }
+    if limit > total {
+        limit = total
     }
     let mut out = ""
-    let n = json_count(parsed.doc, pages)
     let mut i: i64 = 0
-    while i < n {
+    while i < limit {
         let p = json_at(parsed.doc, pages, i)
         if json_tag(parsed.doc, p) == 6 {
             let md = jflex_str(parsed.doc, p, "markdown", "")
@@ -182,20 +196,28 @@ fn ocr_pages_markdown(body: str) -> str {
                 if out != "" {
                     out = concat(out, "\n\n")
                 }
+                if multipage == 1 && total > 1 {
+                    out = concat(out, concat(concat("--- PAGE ", int_to_str(i + 1)), " ---\n"))
+                }
                 out = concat(out, md)
             }
         }
         i = i + 1
     }
-    return out
+    return ScanOcrText { text: out, count: limit }
 }
 
-fn scan_prompt(direction: str) -> str {
+fn scan_prompt(direction: str, multipage: i64) -> str {
     let mut s = "Extract a Bulgarian invoice as JSON only. Keys: invoice_number, issue_date (YYYY-MM-DD), due_date, document_type (01 invoice, 02 debit note, 03 credit note), counterpart_name, counterpart_eik (digits only), counterpart_vat_number (with country prefix e.g. BG), currency, total_net_amount, total_vat_amount, total_amount, lines (array of description, quantity, unit, unit_price, vat_rate, net_amount, vat_amount, total). Amounts as strings with 2 decimals. unit_price is net without VAT. unit is UN/CEFACT (C62 pcs, KGM kg, LTR litre, MTR metre) else C62. vat_rate is 20, 9 or 0. Empty string if unknown. "
     if direction == "in" {
         s = concat(s, "This is a PURCHASE: counterpart is the supplier (issuer of the invoice).")
     } else {
         s = concat(s, "This is a SALE: counterpart is the customer (recipient), not our company.")
+    }
+    if multipage == 1 {
+        s = concat(s, " The user explicitly marked this as a MULTI-PAGE invoice: combine all continuation invoice line items across pages and take final totals from the last invoice page. CRITICAL: Ignore any duplicate copies of the same invoice (e.g. second page marked 'КОПИЕ' / 'COPY' repeating the same lines), warranty cards ('Гаранционна карта'), delivery/handover protocols ('Приемо-предавателен протокол' / 'Стокова разписка'), or general terms.")
+    } else {
+        s = concat(s, " Only the first page of the document is scanned.")
     }
     return s
 }
@@ -224,7 +246,7 @@ fn scan_line_obj(d: JsonDoc, elem: i64) -> JObj {
     return o
 }
 
-fn scan_parse_invoice(content: str) -> ScanResult {
+fn scan_parse_invoice(content: str, pages_scanned: i64) -> ScanResult {
     let slice = json_object_slice(content)
     if slice == "" {
         return scan_result_err("Mistral не върна JSON на фактурата")
@@ -271,11 +293,12 @@ fn scan_parse_invoice(content: str) -> ScanResult {
         total_vat_amount: jflex_str(d, root, "total_vat_amount", "0"),
         total_amount: jflex_str(d, root, "total_amount", "0"),
         ocr_text: "",
+        pages_scanned: pages_scanned,
         lines: arr
     }
 }
 
-fn mistral_ocr_text(api_key: str, filename: str, mime: str, b64: str) -> ScanResult !IO !Net !Random {
+fn mistral_ocr_text(api_key: str, filename: str, mime: str, b64: str, multipage: i64) -> ScanResult !IO !Net !Random {
     let raw = scan_strip_b64(b64)
     if raw == "" {
         return scan_result_err("празен файл")
@@ -294,17 +317,22 @@ fn mistral_ocr_text(api_key: str, filename: str, mime: str, b64: str) -> ScanRes
     req = jobj_str(req, "model", mistral_ocr_model())
     req = jobj_obj(req, "document", doc)
     req = jobj_bool(req, "include_image_base64", 0)
+    if scan_is_pdf(filename, mt) == 1 && multipage == 0 {
+        req = jobj_raw(req, "pages", "[0]")
+    }
     let headers = mistral_auth_headers(api_key)
-    let anchor = mistral_anchor_der()?
-    let resp = http_request_anchor("POST", mistral_ocr_url(), headers, jobj_encode(req), 120, anchor)?
+    let resp = mistral_post(mistral_ocr_url(), headers, jobj_encode(req), 120)?
     if resp.ok == 0 {
-        return scan_result_err("Mistral OCR: връзката към api.mistral.ai се скъса (TLS/таймаут). Опитай по-малък файл.")
+        if resp.err != "" {
+            return scan_result_err(concat(concat("Mistral OCR: няма връзка с api.mistral.ai (", resp.err), ")."))
+        }
+        return scan_result_err("Mistral OCR: няма връзка с api.mistral.ai (мрежа/таймаут).")
     }
     if resp.status != 200 {
         return scan_result_err(http_err_note("Mistral OCR", resp))
     }
-    let text = ocr_pages_markdown(resp.body)
-    if text == "" {
+    let op = ocr_pages_markdown(resp.body, multipage)
+    if op.text == "" {
         return scan_result_err("OCR не върна текст от документа")
     }
     return ScanResult {
@@ -321,13 +349,14 @@ fn mistral_ocr_text(api_key: str, filename: str, mime: str, b64: str) -> ScanRes
         total_net_amount: "0",
         total_vat_amount: "0",
         total_amount: "0",
-        ocr_text: text,
+        ocr_text: op.text,
+        pages_scanned: op.count,
         lines: jarr_new()
     }
 }
 
-fn mistral_extract_invoice(api_key: str, filename: str, mime: str, b64: str, direction: str) -> ScanResult !IO !Net !Random {
-    let ocr = mistral_ocr_text(api_key, filename, mime, b64)?
+fn mistral_extract_invoice(api_key: str, filename: str, mime: str, b64: str, direction: str, multipage: i64) -> ScanResult !IO !Net !Random {
+    let ocr = mistral_ocr_text(api_key, filename, mime, b64, multipage)?
     if ocr.ok == 0 {
         return ocr
     }
@@ -337,7 +366,7 @@ fn mistral_extract_invoice(api_key: str, filename: str, mime: str, b64: str, dir
     sys = jobj_str(sys, "content", "You extract Bulgarian invoices. Return only JSON.")
     let mut user = jobj_new()
     user = jobj_str(user, "role", "user")
-    user = jobj_str(user, "content", concat(concat(scan_prompt(direction), "\n\nOCR text:\n"), text))
+    user = jobj_str(user, "content", concat(concat(scan_prompt(direction, multipage), "\n\nOCR text:\n"), text))
     let mut msgs = jarr_new()
     msgs = jarr_obj(msgs, sys)
     msgs = jarr_obj(msgs, user)
@@ -348,9 +377,11 @@ fn mistral_extract_invoice(api_key: str, filename: str, mime: str, b64: str, dir
     req = jobj_i64(req, "max_tokens", 4096)
     req = jobj_raw(req, "response_format", "{\"type\":\"json_object\"}")
     let headers = mistral_auth_headers(api_key)
-    let anchor = mistral_anchor_der()?
-    let resp = http_request_anchor("POST", mistral_chat_url(), headers, jobj_encode(req), 60, anchor)?
+    let resp = mistral_post(mistral_chat_url(), headers, jobj_encode(req), 60)?
     if resp.ok == 0 {
+        if resp.err != "" {
+            return scan_result_err(concat(concat("Mistral chat е недостъпен (", resp.err), ")."))
+        }
         return scan_result_err("Mistral chat е недостъпен (мрежова грешка)")
     }
     if resp.status != 200 {
@@ -360,5 +391,5 @@ fn mistral_extract_invoice(api_key: str, filename: str, mime: str, b64: str, dir
     if content == "" {
         return scan_result_err("Mistral chat не върна съдържание")
     }
-    return scan_parse_invoice(content)
+    return scan_parse_invoice(content, ocr.pages_scanned)
 }

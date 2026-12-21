@@ -40,6 +40,7 @@ fn saft_nom_known(kind: str) -> i64 {
     if kind == "tax_types" { return 1 }
     if kind == "tax_codes" { return 1 }
     if kind == "product_types" { return 1 }
+    if kind == "cn8" { return 1 }
     if kind == "units" { return 1 }
     if kind == "regions" { return 1 }
     if kind == "accounts" { return 1 }
@@ -125,12 +126,13 @@ fn saft_nom_kinds_json() -> JObj {
     arr = jarr_obj(arr, saft_nom_kind_obj("tax_types", "Видове данъци"))
     arr = jarr_obj(arr, saft_nom_kind_obj("tax_codes", "Данъчни кодове"))
     arr = jarr_obj(arr, saft_nom_kind_obj("product_types", "Видове запаси"))
+    arr = jarr_obj(arr, saft_nom_kind_obj("cn8", "КН8 (продукти)"))
     arr = jarr_obj(arr, saft_nom_kind_obj("units", "Мерни единици"))
     arr = jarr_obj(arr, saft_nom_kind_obj("regions", "Области"))
     arr = jarr_obj(arr, saft_nom_kind_obj("accounts", "Сметки НАП"))
     let mut o = jobj_new()
     o = jobj_raw(o, "kinds", jarr_encode(arr))
-    o = jobj_i64(o, "count", 11)
+    o = jobj_i64(o, "count", 12)
     return o
 }
 

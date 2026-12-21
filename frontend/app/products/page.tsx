@@ -1,14 +1,23 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { RequireAuth } from "../../components/RequireAuth";
-import { UnitPicker } from "../../components/UnitPicker";
-import { Cn8Picker } from "../../components/Cn8Picker";
-import { Pager } from "../../components/Pager";
 import { useI18n } from "../../components/I18nProvider";
-import { api, ListResponse } from "../../lib/api";
-import { UnitOfMeasure } from "../../lib/units";
+import { api, fetchAll, ListResponse } from "../../lib/api";
+import { UnitOfMeasure, unitSymbol } from "../../lib/units";
 import { IconButton } from "../../components/IconButton";
+import { Pagination } from "../../components/Pagination";
+import {
+  ProductForm,
+  ProductFormValues,
+  emptyProductForm,
+  productPayload,
+  productAccountLabel,
+} from "../../components/ProductForm";
+
+import { newestFirst } from "../../lib/sort";
+
+const PAGE_SIZE = 20;
 
 interface Account {
   id: number;
@@ -19,6 +28,7 @@ interface Account {
 interface Product {
   id: number;
   name: string;
+  name_en: string;
   code: string;
   description: string;
   unit: string;
@@ -32,30 +42,16 @@ interface Product {
   stock_quantity: string;
   stock_value: string;
   is_active: number;
-  cn8_code?: string;
-  cn8_name?: string;
+  product_type: string;
+  cn8_code: string;
+  cn8_name: string;
+  expense_account_id: number;
+  auto_write_off: number;
 }
 
-const emptyForm = {
-  name: "",
-  code: "",
-  description: "",
-  unit: "C62",
-  price: "0",
-  cost_price: "0",
-  vat_rate: "20",
-  is_service: false,
-  is_inventory: false,
-  inventory_account_id: 0,
-  revenue_account_id: 0,
-  stock_quantity: "0",
-  is_active: true,
-  cn8_code: "",
-  cn8_name: "",
-};
-
-function accLabel(a: Account): string {
-  return `${a.number} ${a.name}`;
+interface Nomenclature {
+  code: string;
+  name: string;
 }
 
 function ProductsInner() {
@@ -63,62 +59,65 @@ function ProductsInner() {
   const [rows, setRows] = useState<Product[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [units, setUnits] = useState<UnitOfMeasure[]>([]);
+  const [productTypes, setProductTypes] = useState<Nomenclature[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
-  const [form, setForm] = useState(emptyForm);
-  const [saving, setSaving] = useState(false);
-  const [formError, setFormError] = useState("");
+  const [initial, setInitial] = useState<ProductFormValues>(emptyProductForm);
   const [q, setQ] = useState("");
   const [offset, setOffset] = useState(0);
-  const [total, setTotal] = useState(0);
-  const [limit] = useState(50);
 
-  // Търсенето и страниците са на сървъра — иначе се търси само в свалената
-  // страница и списъкът мълча се обреже на 50 реда.
-  const load = useCallback(
-    async (query: string, off: number) => {
-      setLoading(true);
-      setError("");
-      try {
-        const [p, a, u] = await Promise.all([
-          api.get<ListResponse<Product>>(
-            `/v1/products?limit=${limit}&offset=${off}&q=${encodeURIComponent(query)}`
-          ),
-          api.get<ListResponse<Account>>("/v1/accounts?limit=1000"),
-          api.get<ListResponse<UnitOfMeasure>>("/v1/units"),
-        ]);
-        setRows(p.items ?? []);
-        setTotal(p.total ?? 0);
-        setAccounts(a.items ?? []);
-        setUnits(u.items ?? []);
-      } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
-      } finally {
-        setLoading(false);
-      }
-    },
-    [limit]
-  );
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const [p, a, u, types] = await Promise.all([
+        fetchAll<Product>("/v1/products"),
+        fetchAll<Account>("/v1/accounts"),
+        api.get<ListResponse<UnitOfMeasure>>("/v1/units"),
+        api.get<ListResponse<Nomenclature>>("/v1/saft/nomenclatures", { kind: "product_types" }),
+      ]);
+      setRows(p);
+      setAccounts(a);
+      setUnits(u.items ?? []);
+      setProductTypes(types.items ?? []);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    load(q, offset);
-  }, [load, q, offset]);
+    load();
+  }, [load]);
+
+  const filtered = useMemo(() => {
+    const s = q.trim().toLowerCase();
+    const base = newestFirst(rows);
+    if (!s) return base;
+    return base.filter((p) =>
+      `${p.name} ${p.code} ${p.unit} ${p.description} ${p.cn8_code} ${p.cn8_name}`.toLowerCase().includes(s)
+    );
+  }, [rows, q]);
+
+  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const page = Math.min(Math.floor(offset / PAGE_SIZE), pageCount - 1);
+  const start = page * PAGE_SIZE;
+  const paged = filtered.slice(start, start + PAGE_SIZE);
 
   const openCreate = () => {
-    setForm(emptyForm);
+    setInitial(emptyProductForm);
     setEditing(null);
-    setFormError("");
     setModalOpen(true);
   };
 
   const openEdit = (p: Product) => {
-    setForm({
+    setInitial({
       name: p.name ?? "",
+      name_en: p.name_en ?? "",
       code: p.code ?? "",
-      cn8_code: p.cn8_code ?? "",
-      cn8_name: p.cn8_name ?? "",
       description: p.description ?? "",
       unit: p.unit || "C62",
       price: p.price || "0",
@@ -130,53 +129,32 @@ function ProductsInner() {
       revenue_account_id: Number(p.revenue_account_id) || 0,
       stock_quantity: p.stock_quantity || "0",
       is_active: p.is_active === undefined ? true : Number(p.is_active) === 1,
+      product_type: p.product_type ?? "",
+      cn8_code: p.cn8_code ?? "",
+      cn8_name: p.cn8_name ?? "",
+      expense_account_id: Number(p.expense_account_id) || 0,
+      auto_write_off: Number(p.auto_write_off) === 1,
     });
     setEditing(p);
-    setFormError("");
     setModalOpen(true);
   };
 
-  const handleSave = async (e: FormEvent) => {
-    e.preventDefault();
-    setSaving(true);
-    setFormError("");
-    try {
-      const payload = {
-        name: form.name,
-        code: form.code,
-        cn8_code: form.cn8_code,
-        cn8_name: form.cn8_name,
-        description: form.description,
-        unit: form.unit,
-        price: form.price,
-        cost_price: form.cost_price,
-        vat_rate: form.vat_rate,
-        is_service: form.is_service,
-        is_inventory: form.is_service ? false : form.is_inventory,
-        inventory_account_id: form.inventory_account_id,
-        revenue_account_id: form.revenue_account_id,
-        stock_quantity: form.stock_quantity,
-        is_active: form.is_active,
-      };
-      if (editing) {
-        await api.patch(`/v1/products/${editing.id}`, payload);
-      } else {
-        await api.post("/v1/products", payload);
-      }
-      setModalOpen(false);
-      await load(q, offset);
-    } catch (err) {
-      setFormError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSaving(false);
+  const submit = async (values: ProductFormValues) => {
+    const payload = productPayload(values);
+    if (editing) {
+      await api.patch(`/v1/products/${editing.id}`, payload);
+    } else {
+      await api.post("/v1/products", payload);
     }
+    setModalOpen(false);
+    await load();
   };
 
   const handleDelete = async (p: Product) => {
     if (!window.confirm(t("common.confirmDelete"))) return;
     try {
       await api.del(`/v1/products/${p.id}`);
-      await load(q, offset);
+      await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -184,8 +162,10 @@ function ProductsInner() {
 
   const accountName = (id: number) => {
     const a = accounts.find((x) => x.id === id);
-    return a ? accLabel(a) : "";
+    return a ? productAccountLabel(a) : "";
   };
+  const productTypeName = (code: string) =>
+    productTypes.find((x) => x.code === code)?.name ?? code;
 
   return (
     <div>
@@ -200,19 +180,14 @@ function ProductsInner() {
         <input
           className="input"
           value={q}
-          onChange={(e) => {
-            // новата търсене връща към първа страница — иначе на 3-та
-            // страница резултатът може да е празен
-            setQ(e.target.value);
-            setOffset(0);
-          }}
+          onChange={(e) => setQ(e.target.value)}
           placeholder={t("common.search")}
         />
       </div>
       <div className="card">
         {loading ? (
           <div className="content muted">{t("common.loading")}</div>
-        ) : rows.length === 0 ? (
+        ) : filtered.length === 0 ? (
           <div className="content muted">{t("common.empty")}</div>
         ) : (
           <table className="table">
@@ -221,15 +196,17 @@ function ProductsInner() {
                 <th>{t("products.name")}</th>
                 <th>{t("products.code")}</th>
                 <th>{t("products.unit")}</th>
+                <th>{t("products.cn8_code")}</th>
                 <th>{t("products.price")}</th>
                 <th>{t("products.purchase_account")}</th>
+                <th>{t("products.expense_account")}</th>
                 <th>{t("products.revenue_account")}</th>
                 <th>{t("products.stock_quantity")}</th>
                 <th>{t("common.actions")}</th>
               </tr>
             </thead>
             <tbody>
-              {rows.map((p) => (
+              {paged.map((p) => (
                 <tr key={p.id}>
                   <td>
                     {p.name}
@@ -242,11 +219,19 @@ function ProductsInner() {
                         {t("products.is_service")}
                       </span>
                     ) : null}
+                    {p.product_type && (
+                      <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+                        {productTypeName(p.product_type)}
+                        {Number(p.auto_write_off) === 1 ? ` · ${t("products.auto_write_off")}` : ""}
+                      </div>
+                    )}
                   </td>
                   <td>{p.code}</td>
-                  <td>{p.unit}</td>
+                  <td>{unitSymbol(p.unit)}</td>
+                  <td title={p.cn8_name}>{p.cn8_code || "—"}</td>
                   <td>{p.price}</td>
                   <td>{accountName(p.inventory_account_id)}</td>
+                  <td>{accountName(p.expense_account_id)}</td>
                   <td>{accountName(p.revenue_account_id)}</td>
                   <td>{Number(p.is_inventory) === 1 ? p.stock_quantity : "—"}</td>
                   <td>
@@ -269,222 +254,33 @@ function ProductsInner() {
             </tbody>
           </table>
         )}
+        <Pagination
+          total={filtered.length}
+          limit={PAGE_SIZE}
+          offset={start}
+          onPageChange={setOffset}
+        />
       </div>
-
-      <Pager
-        offset={offset}
-        limit={limit}
-        total={total}
-        loading={loading}
-        onPage={setOffset}
-      />
 
       {modalOpen && (
         <div className="modal-backdrop" onClick={() => setModalOpen(false)}>
           <div
             className="card modal"
-            style={{ maxWidth: 720 }}
+            style={{ maxWidth: 900 }}
             onClick={(e) => e.stopPropagation()}
           >
             <h2 className="modal-title">
               {editing ? t("common.edit") : t("common.create")}
             </h2>
-            <form onSubmit={handleSave}>
-              <div className="form-grid">
-                <div className="field">
-                  <label className="label">{t("products.name")} *</label>
-                  <input
-                    className="input"
-                    required
-                    value={form.name}
-                    onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  />
-                </div>
-                <div className="field">
-                  <label className="label">{t("products.code")}</label>
-                  <input
-                    className="input"
-                    value={form.code}
-                    onChange={(e) => setForm({ ...form, code: e.target.value })}
-                  />
-                </div>
-                <div className="field" style={{ gridColumn: "1 / -1" }}>
-                  <label className="label">{t("products.cn8_label")}</label>
-                  <Cn8Picker
-                    code={form.cn8_code ?? ""}
-                    name={form.cn8_name ?? ""}
-                    productName={form.name}
-                    onChange={(code, name) =>
-                      setForm({ ...form, cn8_code: code, cn8_name: name })
-                    }
-                  />
-                </div>
-                <div className="field" style={{ gridColumn: "1 / -1" }}>
-                  <label className="label">{t("products.description")}</label>
-                  <textarea
-                    className="input"
-                    rows={2}
-                    value={form.description}
-                    onChange={(e) =>
-                      setForm({ ...form, description: e.target.value })
-                    }
-                  />
-                </div>
-                <div className="field" style={{ gridColumn: "1 / -1" }}>
-                  <label className="label">{t("products.unit")}</label>
-                  <UnitPicker
-                    value={form.unit}
-                    onChange={(unit) => setForm({ ...form, unit })}
-                    units={units}
-                  />
-                </div>
-                <div className="field">
-                  <label className="label">{t("products.price")}</label>
-                  <input
-                    className="input"
-                    value={form.price}
-                    onChange={(e) => setForm({ ...form, price: e.target.value })}
-                  />
-                </div>
-                <div className="field">
-                  <label className="label">{t("products.cost_price")}</label>
-                  <input
-                    className="input"
-                    value={form.cost_price}
-                    onChange={(e) =>
-                      setForm({ ...form, cost_price: e.target.value })
-                    }
-                  />
-                </div>
-                <div className="field">
-                  <label className="label">{t("products.vat_rate")}</label>
-                  <input
-                    className="input"
-                    value={form.vat_rate}
-                    onChange={(e) =>
-                      setForm({ ...form, vat_rate: e.target.value })
-                    }
-                  />
-                </div>
-                <div className="field">
-                  <label className="label">{t("products.revenue_account")}</label>
-                  <select
-                    className="select"
-                    value={String(form.revenue_account_id)}
-                    onChange={(e) =>
-                      setForm({
-                        ...form,
-                        revenue_account_id: Number(e.target.value) || 0,
-                      })
-                    }
-                  >
-                    <option value="0">{t("products.account_default")} 702</option>
-                    {accounts.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {accLabel(a)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="field">
-                  <label className="label">{t("products.purchase_account")}</label>
-                  <select
-                    className="select"
-                    value={String(form.inventory_account_id)}
-                    onChange={(e) =>
-                      setForm({
-                        ...form,
-                        inventory_account_id: Number(e.target.value) || 0,
-                      })
-                    }
-                  >
-                    <option value="0">
-                      {t("products.account_default")}{" "}
-                      {form.is_inventory ? "304" : "602"}
-                    </option>
-                    {accounts.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {accLabel(a)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="field">
-                  <label className="check-inline">
-                    <input
-                      type="checkbox"
-                      checked={form.is_service}
-                      onChange={(e) =>
-                        setForm({
-                          ...form,
-                          is_service: e.target.checked,
-                          is_inventory: e.target.checked
-                            ? false
-                            : form.is_inventory,
-                        })
-                      }
-                    />
-                    {t("products.is_service")}
-                  </label>
-                </div>
-                <div className="field">
-                  <label className="check-inline">
-                    <input
-                      type="checkbox"
-                      checked={form.is_inventory}
-                      disabled={form.is_service}
-                      onChange={(e) =>
-                        setForm({ ...form, is_inventory: e.target.checked })
-                      }
-                    />
-                    {t("products.is_inventory")}
-                  </label>
-                </div>
-                <div className="field">
-                  <label className="check-inline">
-                    <input
-                      type="checkbox"
-                      checked={form.is_active}
-                      onChange={(e) =>
-                        setForm({ ...form, is_active: e.target.checked })
-                      }
-                    />
-                    {t("products.is_active")}
-                  </label>
-                </div>
-                {form.is_inventory && (
-                  <div className="field">
-                    <label className="label">{t("products.stock_quantity")}</label>
-                    <input
-                      className="input"
-                      value={form.stock_quantity}
-                      disabled={Boolean(editing)}
-                      onChange={(e) =>
-                        setForm({ ...form, stock_quantity: e.target.value })
-                      }
-                    />
-                    {editing && (
-                      <div className="muted" style={{ fontSize: 12 }}>
-                        {t("products.stock_hint")} {editing.stock_value}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-              {formError && <div className="error-text">{formError}</div>}
-              <div className="form-actions">
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => setModalOpen(false)}
-                >
-                  {t("common.cancel")}
-                </button>
-                <button className="btn btn-primary" disabled={saving}>
-                  {t("common.save")}
-                </button>
-              </div>
-            </form>
+            <ProductForm
+              key={editing?.id ?? "new"}
+              accounts={accounts}
+              units={units}
+              initial={initial}
+              stockValue={editing?.stock_value}
+              onSubmit={submit}
+              onCancel={() => setModalOpen(false)}
+            />
           </div>
         </div>
       )}

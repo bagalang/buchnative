@@ -1,0 +1,232 @@
+// models/cn8_suggest.baga — локално предложение за КН8, мерна единица,
+// вид запас и услуга (същите правила като Botyaga.Catalog.Cn8.suggest).
+
+import "cn8.baga"
+import "unit_catalog.baga"
+import "std/str/str.baga"
+
+fn cn8_sug_lower(s: str) -> str {
+    return cn8_lower(s)
+}
+
+fn cn8_sug_has(low: str, needle: str) -> i64 {
+    if str_find(low, needle) >= 0 {
+        return 1
+    }
+    return 0
+}
+
+fn cn8_sug_known_unit(code: str) -> i64 {
+    let rows = unit_catalog_rows()
+    let mut i: i64 = 0
+    while i < vec_len(rows) {
+        let p = str_split(vec_get(rows, i), "|")
+        if vec_len(p) > 0 && vec_get(p, 0) == code {
+            return 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn cn8_sug_unit(text: str, is_service: i64, current: str) -> str {
+    let low = concat(concat(" ", cn8_sug_lower(text)), " ")
+    let cur = str_trim(current)
+    if cn8_sug_has(low, " кг") == 1 || cn8_sug_has(low, " kg") == 1 || cn8_sug_has(low, "килограм") == 1 {
+        return "KGM"
+    }
+    if cn8_sug_has(low, " гр.") == 1 || cn8_sug_has(low, " грам") == 1 || cn8_sug_has(low, " g ") == 1 {
+        return "GRM"
+    }
+    if cn8_sug_has(low, " тон") == 1 || cn8_sug_has(low, " т.") == 1 || cn8_sug_has(low, " tne") == 1 {
+        return "TNE"
+    }
+    if cn8_sug_has(low, " л.") == 1 || cn8_sug_has(low, " литър") == 1 || cn8_sug_has(low, " литра") == 1 || cn8_sug_has(low, " l ") == 1 || cn8_sug_has(low, " ltr") == 1 || cn8_sug_has(low, " мл") == 1 || cn8_sug_has(low, " ml") == 1 {
+        return "LTR"
+    }
+    if cn8_sug_has(low, " кв.м") == 1 || cn8_sug_has(low, " м2") == 1 || cn8_sug_has(low, " m2") == 1 || cn8_sug_has(low, "квадратен метър") == 1 {
+        return "MTK"
+    }
+    if cn8_sug_has(low, " куб.м") == 1 || cn8_sug_has(low, " м3") == 1 || cn8_sug_has(low, " m3") == 1 || cn8_sug_has(low, "кубичен метър") == 1 {
+        return "MTQ"
+    }
+    if cn8_sug_has(low, " метър") == 1 || cn8_sug_has(low, " метра") == 1 || cn8_sug_has(low, " л.м") == 1 || cn8_sug_has(low, " м.") == 1 {
+        return "MTR"
+    }
+    if cn8_sug_has(low, " чифт") == 1 || cn8_sug_has(low, " двойка") == 1 {
+        return "PR"
+    }
+    if cn8_sug_has(low, " комплект") == 1 || cn8_sug_has(low, " к-т") == 1 || cn8_sug_has(low, " набор") == 1 || cn8_sug_has(low, " пакет") == 1 {
+        return "SET"
+    }
+    if cn8_sug_has(low, " кутия") == 1 || cn8_sug_has(low, " кашон") == 1 {
+        return "SET"
+    }
+    if cn8_sug_has(low, " квтч") == 1 || cn8_sug_has(low, " kwh") == 1 || cn8_sug_has(low, " mwh") == 1 || cn8_sug_has(low, "електроенергия") == 1 {
+        return "KWH"
+    }
+    if cn8_sug_has(low, " час") == 1 || cn8_sug_has(low, " часа") == 1 || cn8_sug_has(low, " ч.") == 1 {
+        return "HUR"
+    }
+    if cn8_sug_has(low, " месец") == 1 || cn8_sug_has(low, " месечен") == 1 || cn8_sug_has(low, " абонамент") == 1 {
+        return "MON"
+    }
+    if cn8_sug_has(low, " ден") == 1 || cn8_sug_has(low, " дни") == 1 || cn8_sug_has(low, " нощувк") == 1 {
+        return "DAY"
+    }
+    if is_service == 1 {
+        if cur == "" || cur == "H87" {
+            return "C62"
+        }
+        return cur
+    }
+    if cur != "" && cur != "C62" {
+        return cur
+    }
+    return "H87"
+}
+
+fn cn8_sug_is_service(text: str, flag: i64) -> i64 {
+    if flag == 1 {
+        return 1
+    }
+    let low = cn8_sug_lower(text)
+    let words = vec_new()
+    vec_push(words, "услуг")
+    vec_push(words, "консултац")
+    vec_push(words, "абонамент")
+    vec_push(words, "наем")
+    vec_push(words, "поддръжк")
+    vec_push(words, "ремонт")
+    vec_push(words, "транспорт")
+    vec_push(words, "доставк")
+    vec_push(words, "куриер")
+    vec_push(words, "хостинг")
+    vec_push(words, "лиценз")
+    vec_push(words, "одит")
+    vec_push(words, "счетовод")
+    vec_push(words, "обучение")
+    vec_push(words, "комисион")
+    let mut i: i64 = 0
+    while i < vec_len(words) {
+        if str_find(low, vec_get(words, i)) >= 0 {
+            return 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn cn8_sug_type(text: str, is_service: i64, current: str) -> str {
+    if is_service == 1 {
+        return ""
+    }
+    let cur = str_trim(current)
+    if cur == "10" || cur == "20" || cur == "30" || cur == "40" || cur == "50" {
+        return cur
+    }
+    let low = cn8_sug_lower(text)
+    let mats = vec_new()
+    vec_push(mats, "суровин")
+    vec_push(mats, "материал")
+    vec_push(mats, "цимент")
+    vec_push(mats, "бетон")
+    vec_push(mats, "боя")
+    vec_push(mats, "лак")
+    vec_push(mats, "лепило")
+    vec_push(mats, "дъск")
+    vec_push(mats, "профил")
+    vec_push(mats, "ламарин")
+    vec_push(mats, "тръб")
+    vec_push(mats, "кабел")
+    vec_push(mats, "винт")
+    vec_push(mats, "болт")
+    vec_push(mats, "хартия")
+    vec_push(mats, "тонер")
+    vec_push(mats, "гориво")
+    vec_push(mats, "дизел")
+    vec_push(mats, "бензин")
+    vec_push(mats, "резервна част")
+    vec_push(mats, "консуматив")
+    vec_push(mats, "опаковк")
+    vec_push(mats, "кашон")
+    vec_push(mats, "фолио")
+    vec_push(mats, "препарат")
+    let mut i: i64 = 0
+    while i < vec_len(mats) {
+        if str_find(low, vec_get(mats, i)) >= 0 {
+            return "10"
+        }
+        i = i + 1
+    }
+    if str_find(low, "собствено производство") >= 0 || str_find(low, "готова продукция") >= 0 {
+        return "20"
+    }
+    if str_find(low, "незавършено") >= 0 {
+        return "40"
+    }
+    return "30"
+}
+
+fn cn8_sug_add_rows(out: Vec<str>, rows: Vec<str>) {
+    let mut i: i64 = 0
+    while i < vec_len(rows) {
+        if vec_len(out) < 16 && cn8_vec_has(out, vec_get(rows, i)) == 0 {
+            vec_push(out, vec_get(rows, i))
+        }
+        i = i + 1
+    }
+}
+
+fn cn8_sug_tokens(text: str) -> Vec<str> {
+    let low = cn8_sug_lower(text)
+    let mut out: Vec<str> = vec_new()
+    let mut cur = ""
+    let mut i: i64 = 0
+    while i < len(low) {
+        let b = byte_at(low, i)
+        let alnum = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b >= 128
+        if alnum == 1 {
+            cur = concat(cur, byte_chr(b))
+        } else {
+            if len(cur) >= 2 {
+                vec_push(out, cur)
+            }
+            cur = ""
+        }
+        i = i + 1
+    }
+    if len(cur) >= 2 {
+        vec_push(out, cur)
+    }
+    return out
+}
+
+// Редове "код|име", подредени по релевантност (до 16).
+fn cn8_sug_rows(text: str) -> Vec<str> {
+    let low = cn8_sug_lower(text)
+    let mut out: Vec<str> = vec_new()
+    let syn = cn8_synonyms()
+    let mut i: i64 = 0
+    while i < vec_len(syn) {
+        let line = vec_get(syn, i)
+        let bar = str_find(line, "|")
+        let word = substr(line, 0, bar)
+        let code = substr(line, bar + 1, len(line))
+        if str_find(low, word) >= 0 {
+            let hit = concat(code, concat("|", cn8_name_of(code)))
+            if cn8_vec_has(out, hit) == 0 && vec_len(out) < 16 {
+                vec_push(out, hit)
+            }
+        }
+        i = i + 1
+    }
+    let toks = cn8_sug_tokens(text)
+    i = 0
+    while i < vec_len(toks) {
+        cn8_sug_add_rows(out, cn8_search(vec_get(toks, i)))
+        i = i + 1
+    }
+    cn8_sug_add_rows(out, cn8_search(low))
+    return out
+}

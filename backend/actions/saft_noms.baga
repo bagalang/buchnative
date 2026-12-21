@@ -2,11 +2,31 @@
 // Официални кодове на НАП (SAF-T BG V1.0.1). Без CRUD — каталогът е стандарт.
 
 import "../models/saft_nom.baga"
+import "../models/cn8.baga"
 import "fmrbaga/app.baga"
 import "fmrbaga/ctx.baga"
 import "fmrbaga/action.baga"
 import "ormbaga/orm.baga"
 import "std/str/str.baga"
+
+fn saft_nom_cn8_json(rows: Vec<str>, offset: i64, limit: i64) -> JArr {
+    let mut arr = jarr_new()
+    let mut i: i64 = 0
+    while i < vec_len(rows) && vec_len(arr.items) < limit {
+        if i >= offset {
+            let line = vec_get(rows, i)
+            let bar = str_find(line, "|")
+            let code = substr(line, 0, bar)
+            let name = substr(line, bar + 1, len(line))
+            let mut o = jobj_new()
+            o = jobj_str(o, "code", code)
+            o = jobj_str(o, "name", name)
+            arr = jarr_obj(arr, o)
+        }
+        i = i + 1
+    }
+    return arr
+}
 
 fn act_saft_nomenclatures(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
     let auth = act_require_auth(ctx, db)
@@ -20,6 +40,27 @@ fn act_saft_nomenclatures(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
     if saft_nom_known(kind) == 0 {
         return act_err(db, 400, "непозната номенклатура (kind)")
     }
-    let search = fmr_query(ctx, "search")
+    let search = str_trim(fmr_query(ctx, "search"))
+    if kind == "cn8" {
+        let limit = parse_int(fmr_query(ctx, "limit"))
+        let offset = parse_int(fmr_query(ctx, "offset"))
+        let mut lim: i64 = limit
+        if lim <= 0 { lim = 100 }
+        if lim > 500 { lim = 500 }
+        let mut off: i64 = offset
+        if off < 0 { off = 0 }
+        let mut rows = cn8_search(search)
+        if search == "" {
+            rows = cn8_catalog()
+        }
+        let mut out = jobj_new()
+        out = jobj_str(out, "kind", "cn8")
+        out = jobj_i64(out, "count", vec_len(rows))
+        out = jobj_i64(out, "total", vec_len(rows))
+        out = jobj_i64(out, "limit", lim)
+        out = jobj_i64(out, "offset", off)
+        out = jobj_raw(out, "items", jarr_encode(saft_nom_cn8_json(rows, off, lim)))
+        return act_ok(db, out)
+    }
     return act_ok(db, saft_nom_list_json(kind, search))
 }

@@ -4,6 +4,7 @@
 // намеритичен — за редки позиции си потвърдете кода с НАП.
 
 import "std/str/str.baga"
+import "std/bytes/bytes.baga"
 
 fn cn8_catalog() -> Vec<str> {
     let mut v: Vec<str> = vec_new()
@@ -467,21 +468,44 @@ fn cn8_synonyms() -> Vec<str> {
     return v
 }
 
-// Само ASCII буквите се принижават — кирилицата в каталога е вече със
-// малки, а латиницата (laptop, usb, hdmi) трябва да е без значение от регистъра.
+// Принижава ASCII и кирилица на ниво UTF-8 байтове (без да пипа останалите).
 fn cn8_lower(s: str) -> str {
-    let mut out = ""
+    let out = vec_new()
+    let n = len(s)
     let mut i: i64 = 0
-    while i < len(s) {
-        let c = char_at(s, i)
-        if c >= 65 && c <= 90 {
-            out = concat(out, chr(c + 32))
+    while i < n {
+        let b = byte_at(s, i)
+        if b >= 65 && b <= 90 {
+            vec_push(out, b + 32)
+            i = i + 1
         } else {
-            out = concat(out, substr(s, i, i + 1))
+            if b == 208 && i + 1 < n {
+                let b2 = byte_at(s, i + 1)
+                let mut nb1 = b
+                let mut nb2 = b2
+                if b2 >= 144 && b2 <= 159 {
+                    nb2 = b2 + 32
+                } else {
+                    if b2 >= 160 && b2 <= 174 {
+                        nb1 = 209
+                        nb2 = b2 - 32
+                    } else {
+                        if b2 == 129 {
+                            nb1 = 209
+                            nb2 = 145
+                        }
+                    }
+                }
+                vec_push(out, nb1)
+                vec_push(out, nb2)
+                i = i + 2
+            } else {
+                vec_push(out, b)
+                i = i + 1
+            }
         }
-        i = i + 1
     }
-    return out
+    return str_of_bytes(bytes_from_vec(out))
 }
 
 fn cn8_name_of(code: str) -> str {

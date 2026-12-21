@@ -6,13 +6,28 @@ export interface Counterpart {
   counterpart_type?: string;
 }
 
+export interface Account {
+  id: number;
+  number: string;
+  name: string;
+}
+
 export interface Product {
   id: number;
   name: string;
   code: string;
+  description?: string;
   unit: string;
   price: string;
+  cost_price?: string;
   vat_rate: string;
+  is_service?: number;
+  is_inventory?: number;
+  inventory_account_id?: number;
+  revenue_account_id?: number;
+  expense_account_id?: number;
+  product_type?: string;
+  is_active?: number;
 }
 
 export interface ScanLine {
@@ -38,6 +53,9 @@ export interface ScanExtract {
   counterpart_name: string;
   counterpart_eik: string;
   counterpart_vat_number: string;
+  multipage?: boolean;
+  pages_scanned?: number;
+  vat_registered?: boolean;
   currency: string;
   currency_rate?: string;
   payment_method?: string;
@@ -63,4 +81,5 @@ export interface ViesLookup {
 export interface QueuedFile {
   id: string;
   file: File;
+  multipage?: boolean;
 }

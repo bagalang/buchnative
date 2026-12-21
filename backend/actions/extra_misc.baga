@@ -140,10 +140,13 @@ fn act_products_translate(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net !Random {
     map_set(headers, "authorization", concat("Bearer ", mk.key))
     map_set(headers, "content-type", "application/json")
     map_set(headers, "user-agent", "buchnative/0.1")
-    let anchor = mistral_anchor_der()?
-    let resp = http_request_anchor("POST", mistral_chat_url(), headers, jobj_encode(req), 30, anchor)?
+    let resp = mistral_post(mistral_chat_url(), headers, jobj_encode(req), 30)?
     if resp.ok == 0 {
-        return act_err(mk.db, 502, "Mistral е недостъпен (мрежова грешка)")
+        let mut msg = "Mistral е недостъпен (мрежова грешка)"
+        if resp.err != "" {
+            msg = concat(concat("Mistral е недостъпен (", resp.err), ")")
+        }
+        return act_err(mk.db, 502, msg)
     }
     if resp.status != 200 {
         return act_err(mk.db, 502, concat("Mistral върна статус ", int_to_str(resp.status)))

@@ -5,15 +5,18 @@ import { ChangeEvent, DragEvent, useCallback, useEffect, useMemo, useState } fro
 import { RequireAuth } from "../../components/RequireAuth";
 import { useI18n } from "../../components/I18nProvider";
 import { IconButton } from "../../components/IconButton";
-import { api, ListResponse } from "../../lib/api";
+import { api, fetchAll, getActiveCompany, ListResponse } from "../../lib/api";
+import { UnitOfMeasure } from "../../lib/units";
 import {
   Invoice,
   InvoiceLine,
+  absorbVatIntoLines,
   calcLine,
   calcTotals,
   docTypeIsCredit,
   docTypeRequiresOriginal,
   emptyLine,
+  isCompanyVatRegistered,
   num,
   round2,
   todayIso,
@@ -21,6 +24,7 @@ import {
 import { VatExemption } from "../../lib/vatExemptions";
 import { ScanDraft } from "./ScanDraft";
 import {
+  Account,
   Counterpart,
   Product,
   QueuedFile,
@@ -80,6 +84,8 @@ function ScanInner() {
   const router = useRouter();
   const [direction, setDirection] = useState<"in" | "out">("in");
   const [period, setPeriod] = useState(monthNow);
+  const [multipageDefault, setMultipageDefault] = useState(false);
+  const [vatRegistered, setVatRegistered] = useState(true);
   const [queue, setQueue] = useState<QueuedFile[]>([]);
   const [dragging, setDragging] = useState(false);
   const [stage, setStage] = useState<0 | 1>(0);
@@ -96,6 +102,8 @@ function ScanInner() {
 
   const [counterparts, setCounterparts] = useState<Counterpart[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [units, setUnits] = useState<UnitOfMeasure[]>([]);
   const [counterpartId, setCounterpartId] = useState("");
   const [ocrName, setOcrName] = useState("");
   const [ocrEik, setOcrEik] = useState("");
@@ -103,11 +111,6 @@ function ScanInner() {
   const [vies, setVies] = useState<ViesLookup | null>(null);
   const [itemOpenFor, setItemOpenFor] = useState<number | null>(null);
   const [itemQuery, setItemQuery] = useState("");
-  const [addingProduct, setAddingProduct] = useState(false);
-  const [newName, setNewName] = useState("");
-  const [newCode, setNewCode] = useState("");
-  const [creating, setCreating] = useState(false);
-  const [createError, setCreateError] = useState("");
   const [fromXml, setFromXml] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState("банков превод");
   const [paymentNote, setPaymentNote] = useState("");
@@ -123,12 +126,18 @@ function ScanInner() {
 
   const loadLookups = useCallback(async () => {
     try {
-      const [cp, pr] = await Promise.all([
-        api.get<ListResponse<Counterpart>>("/v1/counterparts"),
-        api.get<ListResponse<Product>>("/v1/products"),
+      const [cp, pr, acc, un, co] = await Promise.all([
+        fetchAll<Counterpart>("/v1/counterparts"),
+        fetchAll<Product>("/v1/products"),
+        fetchAll<Account>("/v1/accounts"),
+        api.get<ListResponse<UnitOfMeasure>>("/v1/units"),
+        getActiveCompany(),
       ]);
-      setCounterparts(cp.items ?? []);
-      setProducts(pr.items ?? []);
+      setCounterparts(cp);
+      setProducts(pr);
+      setAccounts(acc);
+      setUnits(un.items ?? []);
+      setVatRegistered(isCompanyVatRegistered(co));
     } catch {
       /* non-fatal */
     }
@@ -178,7 +187,11 @@ function ScanInner() {
         setError(t("scan.too_big"));
         continue;
       }
-      next.push({ id: `${file.name}-${file.size}-${file.lastModified}`, file });
+      next.push({
+        id: `${file.name}-${file.size}-${file.lastModified}`,
+        file,
+        multipage: multipageDefault,
+      });
     }
     if (next.length) {
       setQueue((prev) => {
@@ -238,17 +251,11 @@ function ScanInner() {
     const scanned = lines[i]?.description || "";
     setItemOpenFor(i);
     setItemQuery(scanned);
-    setAddingProduct(false);
-    setNewName(scanned);
-    setNewCode("");
-    setCreateError("");
   };
 
   const closeProductPicker = () => {
     setItemOpenFor(null);
     setItemQuery("");
-    setAddingProduct(false);
-    setCreateError("");
   };
 
   const pickProduct = (i: number, p: Product) => {
@@ -257,35 +264,6 @@ function ScanInner() {
       code: p.code || "",
     });
     closeProductPicker();
-  };
-
-  const createProduct = async () => {
-    if (itemOpenFor === null) return;
-    const name = newName.trim();
-    if (!name) {
-      setCreateError(t("scan.need_product_name"));
-      return;
-    }
-    const line = lines[itemOpenFor];
-    setCreating(true);
-    setCreateError("");
-    try {
-      const created = await api.post<Product>("/v1/products", {
-        name,
-        code: newCode.trim(),
-        description: line.description || name,
-        unit: line.unit || "C62",
-        price: line.unit_price || "0",
-        vat_rate: line.vat_rate || "20",
-        is_active: true,
-      });
-      setProducts((prev) => [...prev, created]);
-      pickProduct(itemOpenFor, created);
-    } catch (e) {
-      setCreateError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setCreating(false);
-    }
   };
 
   const clearProduct = (i: number) => {
@@ -305,7 +283,11 @@ function ScanInner() {
         mime: item.file.type || (xml ? "application/xml" : ""),
         content_base64,
         direction,
+        multipage: Boolean(item.multipage),
       });
+      if (typeof data.vat_registered === "boolean") {
+        setVatRegistered(data.vat_registered);
+      }
       if (data.direction === "in" || data.direction === "out") setDirection(data.direction);
       setNumber(data.invoice_number || "");
       setIssueDate(data.issue_date || todayIso());
@@ -316,14 +298,21 @@ function ScanInner() {
       setCurrencyRate(data.currency_rate || "1");
       setPaymentMethod(data.payment_method || "банков превод");
       setPaymentNote(data.payment_note || "");
-      setVatExemption(data.vat_exemption_reason || "");
+      const isVatReg =
+        typeof data.vat_registered === "boolean" ? data.vat_registered : vatRegistered;
+      setVatExemption(
+        data.vat_exemption_reason || (!isVatReg ? "VATEX-EU-SM" : "")
+      );
       setOrigNumber(data.original_invoice_number || "");
       setOriginalInvoiceId(data.original_invoice_id ? String(data.original_invoice_id) : "");
       setOcrName(data.counterpart_name || "");
       setOcrEik(data.counterpart_eik || "");
       setOcrVat(data.counterpart_vat_number || "");
       setCounterpartId(data.counterpart_id ? String(data.counterpart_id) : "");
-      const mapped = (data.lines ?? []).map(lineFromScan);
+      let mapped = (data.lines ?? []).map(lineFromScan);
+      if (!isVatReg && direction === "in" && mapped.some((l) => num(l.vat_rate) > 0)) {
+        mapped = absorbVatIntoLines(mapped, data.total_amount);
+      }
       setLines(mapped.length ? mapped : [emptyLine()]);
       setVies(null);
       const vat = (data.counterpart_vat_number || "").replace(/\s/g, "");
@@ -514,6 +503,23 @@ function ScanInner() {
                 onChange={(e) => setPeriod(e.target.value)}
               />
             </div>
+            <div className="field">
+              <label className="check-inline" style={{ fontWeight: 500, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={multipageDefault}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setMultipageDefault(checked);
+                    setQueue((prev) => prev.map((q) => ({ ...q, multipage: checked })));
+                  }}
+                />
+                {t("scan.multipage")}
+              </label>
+              <p className="muted" style={{ fontSize: 12, marginTop: 4, marginBottom: 0 }}>
+                {t("scan.multipage_hint")}
+              </p>
+            </div>
             <label
               className={`drop-zone${dragging ? " drop-zone-active" : ""}`}
               onDragOver={(e) => {
@@ -550,7 +556,29 @@ function ScanInner() {
                 <tbody>
                   {queue.map((q) => (
                     <tr key={q.id}>
-                      <td>{q.file.name}</td>
+                      <td>
+                        <div>{q.file.name}</div>
+                        {!isXmlFile(q.file) && (
+                          <label
+                            className="check-inline muted"
+                            style={{ fontSize: 12, marginTop: 4, cursor: "pointer" }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={Boolean(q.multipage)}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setQueue((prev) =>
+                                  prev.map((x) =>
+                                    x.id === q.id ? { ...x, multipage: checked } : x
+                                  )
+                                );
+                              }}
+                            />
+                            {t("scan.multipage_short")}
+                          </label>
+                        )}
+                      </td>
                       <td className="icon-actions" style={{ textAlign: "right" }}>
                         <button
                           className="btn btn-primary btn-sm"
@@ -580,6 +608,11 @@ function ScanInner() {
         <ScanDraft
           t={t}
           direction={direction}
+          vatRegistered={vatRegistered}
+          absorbVat={() => {
+            setLines((prev) => absorbVatIntoLines(prev, totals.total));
+            if (!vatExemption) setVatExemption("VATEX-EU-SM");
+          }}
           documentType={documentType}
           setDocumentType={setDocumentType}
           number={number}
@@ -626,20 +659,16 @@ function ScanInner() {
           itemOpenFor={itemOpenFor}
           closeProductPicker={closeProductPicker}
           lines={lines}
-          addingProduct={addingProduct}
           itemQuery={itemQuery}
           setItemQuery={setItemQuery}
           filteredProducts={filteredProducts}
           pickProduct={pickProduct}
-          setAddingProduct={setAddingProduct}
-          setNewName={setNewName}
-          setCreateError={setCreateError}
-          createError={createError}
-          newName={newName}
-          newCode={newCode}
-          setNewCode={setNewCode}
-          createProduct={createProduct}
-          creating={creating}
+          units={units}
+          accounts={accounts}
+          onProductCreated={(lineIdx, created) => {
+            setProducts((prev) => [...prev, created]);
+            pickProduct(lineIdx, created);
+          }}
         />
       )}
     </div>

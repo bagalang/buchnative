@@ -1,14 +1,25 @@
 "use client";
 
-import { CURRENCIES, Invoice, InvoiceLine, PAY_METHODS, VAT_RATES, docTypeRequiresOriginal, docTypesFor, emptyLine } from "../../lib/invoice";
+import { useState } from "react";
+import { api } from "../../lib/api";
+import { CURRENCIES, Invoice, InvoiceLine, PAY_METHODS, VAT_RATES, docTypeRequiresOriginal, docTypesFor, emptyLine, num } from "../../lib/invoice";
+import { unitLabel, UnitOfMeasure } from "../../lib/units";
 import { IconButton } from "../../components/IconButton";
 import { useI18n } from "../../components/I18nProvider";
 import { VatExemption, vatexLabel } from "../../lib/vatExemptions";
-import { Counterpart, Product, ViesLookup } from "./types";
+import { Account, Counterpart, Product, ViesLookup } from "./types";
+import {
+  ProductForm,
+  ProductFormValues,
+  emptyProductForm,
+  productPayload,
+} from "../../components/ProductForm";
 
 export function ScanDraft(props: {
   t: (k: string) => string;
   direction: "in" | "out";
+  vatRegistered: boolean;
+  absorbVat: () => void;
   documentType: string;
   setDocumentType: (v: string) => void;
   number: string;
@@ -52,33 +63,53 @@ export function ScanDraft(props: {
   itemOpenFor: number | null;
   closeProductPicker: () => void;
   lines: InvoiceLine[];
-  addingProduct: boolean;
   itemQuery: string;
   setItemQuery: (v: string) => void;
   filteredProducts: Product[];
   pickProduct: (i: number, p: Product) => void;
-  setAddingProduct: (v: boolean) => void;
-  setNewName: (v: string) => void;
-  setCreateError: (v: string) => void;
-  createError: string;
-  newName: string;
-  newCode: string;
-  setNewCode: (v: string) => void;
-  createProduct: () => void;
-  creating: boolean;
+  units: UnitOfMeasure[];
+  accounts: Account[];
+  onProductCreated: (lineIdx: number, p: Product) => void;
 }) {
   const {
-    t, direction, documentType, setDocumentType, number, setNumber, issueDate, setIssueDate,
+    t, direction, vatRegistered, absorbVat, documentType, setDocumentType, number, setNumber, issueDate, setIssueDate,
     dueDate, setDueDate, currency, setCurrency, paymentMethod, setPaymentMethod,
     vatExemption, setVatExemption, exemptions, showExemption, originalInvoiceId,
     setOriginalInvoiceId, origNumber, invoiceChoices, ocrName, setOcrName, ocrEik, setOcrEik,
     ocrVat, setOcrVat, counterpartId, setCounterpartId, counterparts, found, createCounterpart,
     vies, priced, productById, setLine, openProductPicker, clearProduct, setLines, totals,
-    saveDraft, itemOpenFor, closeProductPicker, lines, addingProduct, itemQuery, setItemQuery,
-    filteredProducts, pickProduct, setAddingProduct, setNewName, setCreateError, createError,
-    newName, newCode, setNewCode, createProduct, creating,
+    saveDraft, itemOpenFor, closeProductPicker, lines, itemQuery, setItemQuery,
+    filteredProducts, pickProduct, units, accounts, onProductCreated,
   } = props;
   const { lang } = useI18n();
+  const [addingProduct, setAddingProduct] = useState(false);
+  const [initial, setInitial] = useState<ProductFormValues>(emptyProductForm);
+
+  const handleCloseModal = () => {
+    setAddingProduct(false);
+    closeProductPicker();
+  };
+
+  const openAddForm = () => {
+    const line = itemOpenFor !== null ? lines[itemOpenFor] : undefined;
+    const scannedName = itemQuery.trim() || line?.description || "";
+    setInitial({
+      ...emptyProductForm,
+      name: scannedName,
+      unit: line?.unit || "C62",
+      price: direction === "out" ? line?.unit_price || "0" : "0",
+      cost_price: direction === "in" ? line?.unit_price || "0" : "0",
+      vat_rate: !vatRegistered ? "0" : line?.vat_rate || "20",
+    });
+    setAddingProduct(true);
+  };
+
+  const submitProduct = async (values: ProductFormValues) => {
+    if (itemOpenFor === null) return;
+    const created = await api.post<Product>("/v1/products", productPayload(values));
+    setAddingProduct(false);
+    onProductCreated(itemOpenFor, created);
+  };
   return (
     <>
           <section className="card invoice-section">
@@ -271,7 +302,23 @@ export function ScanDraft(props: {
           </section>
 
           <section className="card invoice-section">
-            <h2 className="invoice-section-title">{t("scan.lines")}</h2>
+            <div className="invoice-section-head" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+              <h2 className="invoice-section-title" style={{ margin: 0 }}>{t("scan.lines")}</h2>
+              {priced.some((l) => num(l.vat_rate) > 0) && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={absorbVat}
+                >
+                  {t("scan.absorb_vat_btn")}
+                </button>
+              )}
+            </div>
+            {!vatRegistered && direction === "in" && (
+              <div className="flash-ok" style={{ marginBottom: 12 }}>
+                {t("scan.non_vat_company_notice")}
+              </div>
+            )}
             <div className="lines-wrap">
               <table className="table lines-table">
                 <thead>
@@ -399,17 +446,19 @@ export function ScanDraft(props: {
           </div>
 
           {itemOpenFor !== null && (
-            <div className="modal-backdrop" onClick={closeProductPicker}>
+            <div className="modal-backdrop" onClick={handleCloseModal}>
               <div
                 className="card modal picker-modal"
+                style={addingProduct ? { maxWidth: 900 } : undefined}
                 onClick={(e) => e.stopPropagation()}
               >
-                <h2 className="modal-title">{t("scan.our_product")}</h2>
+                <h2 className="modal-title">
+                  {addingProduct ? t("common.create") : t("scan.our_product")}
+                </h2>
                 <p className="muted" style={{ marginTop: -8 }}>
-                  {t("scan.pick_hint")}
-                  {lines[itemOpenFor]?.description
-                    ? ` — ${lines[itemOpenFor].description}`
-                    : ""}
+                  {addingProduct
+                    ? t("scan.add_product_hint")
+                    : `${t("scan.pick_hint")}${lines[itemOpenFor]?.description ? ` — ${lines[itemOpenFor].description}` : ""}`}
                 </p>
                 {!addingProduct ? (
                   <>
@@ -433,7 +482,7 @@ export function ScanDraft(props: {
                             {p.name}
                           </b>
                           <span className="muted">
-                            {p.price} · ДДС {p.vat_rate}%
+                            {p.price} / {unitLabel(p.unit || "C62", units)} · ДДС {p.vat_rate}%
                           </span>
                         </button>
                       ))}
@@ -444,65 +493,29 @@ export function ScanDraft(props: {
                     <div className="form-actions" style={{ marginTop: 12 }}>
                       <button
                         type="button"
+                        className="btn"
+                        onClick={handleCloseModal}
+                      >
+                        {t("common.cancel")}
+                      </button>
+                      <button
+                        type="button"
                         className="btn btn-primary"
-                        onClick={() => {
-                          setAddingProduct(true);
-                          setNewName(
-                            itemQuery.trim() ||
-                              lines[itemOpenFor]?.description ||
-                              ""
-                          );
-                          setCreateError("");
-                        }}
+                        onClick={openAddForm}
                       >
                         + {t("scan.add_product")}
                       </button>
                     </div>
                   </>
                 ) : (
-                  <div>
-                    <p className="muted">{t("scan.add_product_hint")}</p>
-                    {createError && (
-                      <div className="error-text" style={{ marginBottom: 8 }}>
-                        {createError}
-                      </div>
-                    )}
-                    <div className="field">
-                      <label className="label">{t("products.name")}</label>
-                      <input
-                        className="input"
-                        autoFocus
-                        value={newName}
-                        onChange={(e) => setNewName(e.target.value)}
-                      />
-                    </div>
-                    <div className="field">
-                      <label className="label">{t("products.code")}</label>
-                      <input
-                        className="input"
-                        value={newCode}
-                        onChange={(e) => setNewCode(e.target.value)}
-                      />
-                    </div>
-                    <div className="form-actions">
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => setAddingProduct(false)}
-                        disabled={creating}
-                      >
-                        {t("common.back")}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        onClick={createProduct}
-                        disabled={creating}
-                      >
-                        {creating ? t("scan.creating") : t("common.create")}
-                      </button>
-                    </div>
-                  </div>
+                  <ProductForm
+                    accounts={accounts}
+                    units={units}
+                    initial={initial}
+                    onSubmit={submitProduct}
+                    onCancel={() => setAddingProduct(false)}
+                    cancelLabel={t("common.back")}
+                  />
                 )}
               </div>
             </div>

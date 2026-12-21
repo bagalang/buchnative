@@ -55,22 +55,46 @@ fn mistral_chat_url() -> str {
     return "https://api.mistral.ai/v1/chat/completions"
 }
 
-// Google Trust Services WE1 — издателят на листовия сертификат на
-// api.mistral.ai (клиентът пази само листото). При ротация:
+// Google Trust Services WE6 — издателят на листовия сертификат на
+// api.mistral.ai (клиентът пази само листото). Пазим и стария WE1 като
+// резервен при връщане на издателя. При ротация:
 // BUCHNATIVE_MISTRAL_ANCHOR_FILE=<pem път>.
-fn mistral_anchor_pem() -> str {
+fn mistral_anchor_we6_pem() -> str {
+    return "-----BEGIN CERTIFICATE-----\nMIICszCCAjmgAwIBAgIRAIcqPTUYQc5fNmkBFIsBMv8wCgYIKoZIzj0EAwMwRzEL\nMAkGA1UEBhMCVVMxIjAgBgNVBAoTGUdvb2dsZSBUcnVzdCBTZXJ2aWNlcyBMTEMx\nFDASBgNVBAMTC0dUUyBSb290IFI0MB4XDTI2MTIxNTA5MDAwMFoXDTI5MTAyNDE0\nMDAwMFowOzELMAkGA1UEBhMCVVMxHjAcBgNVBAoTFUdvb2dsZSBUcnVzdCBTZXJ2\naWNlczEMMAoGA1UEAxMDV0U2MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEb6ryny+l\nKUw2p+eHzgByuHmrTnlsYbBKGXD0TJ4wGDzcD43uFMWHwjh4V5xd3F48NTGDHSGL\nrY9rb/AJHYdJNtS3KYrjAWXq4/0YrwNlLqNNyX1lGXsc3FEgIuNgnfPxo4H0MIHx\nMA4GA1UdDwEB/wQEAwIBhjATBgNVHSUEDDAKBggrBgEFBQcDATASBgNVHRMBAf8E\nCDAGAQH/AgEAMB0GA1UdDgQWBBSYS8pllkDziQ7g/q7KbhD1nSoNADAfBgNVHSME\nGDAWgBSATNbrdP9JNqPV2Py1PsVq8JQdjDA0BggrBgEFBQcBAQQoMCYwJAYIKwYB\nBQUHMAKGGGh0dHA6Ly9pLnBraS5nb29nL3I0LmNydDArBgNVHR8EJDAiMCCgHqAc\nhhpodHRwOi8vYy5wa2kuZ29vZy9yL3I0LmNybDATBgNVHSAEDDAKMAgGBmeBDAEC\nATAKBggqhkjOPQQDAwNoADBlAjAUEtxNmYZjDjr4UTXrtJg4kjyfe87J1GGGixsZ\nByaYKUSjHBR6jwmWfT6mGjkj9aECMQDVDdo+e54GSHFh3hZ8FCTuFVVnM0hbjIwI\nukz2YWblwJ9eD5sLjujLHNBtqqbMJtI=\n-----END CERTIFICATE-----\n"
+}
+
+fn mistral_anchor_we1_pem() -> str {
     return "-----BEGIN CERTIFICATE-----\nMIICnzCCAiWgAwIBAgIQf/MZd5csIkp2FV0TttaF4zAKBggqhkjOPQQDAzBHMQsw\nCQYDVQQGEwJVUzEiMCAGA1UEChMZR29vZ2xlIFRydXN0IFNlcnZpY2VzIExMQzEU\nMBIGA1UEAxMLR1RTIFJvb3QgUjQwHhcNMjMxMjEzMDkwMDAwWhcNMjkwMjIwMTQw\nMDAwWjA7MQswCQYDVQQGEwJVUzEeMBwGA1UEChMVR29vZ2xlIFRydXN0IFNlcnZp\nY2VzMQwwCgYDVQQDEwNXRTEwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAARvzTr+\nZ1dHTCEDhUDCR127WEcPQMFcF4XGGTfn1XzthkubgdnXGhOlCgP4mMTG6J7/EFmP\nLCaY9eYmJbsPAvpWo4H+MIH7MA4GA1UdDwEB/wQEAwIBhjAdBgNVHSUEFjAUBggr\nBgEFBQcDAQYIKwYBBQUHAwIwEgYDVR0TAQH/BAgwBgEB/wIBADAdBgNVHQ4EFgQU\nkHeSNWfE/6jMqeZ72YB5e8yT+TgwHwYDVR0jBBgwFoAUgEzW63T/STaj1dj8tT7F\navCUHYwwNAYIKwYBBQUHAQEEKDAmMCQGCCsGAQUFBzAChhhodHRwOi8vaS5wa2ku\nZ29vZy9yNC5jcnQwKwYDVR0fBCQwIjAgoB6gHIYaaHR0cDovL2MucGtpLmdvb2cv\nci9yNC5jcmwwEwYDVR0gBAwwCjAIBgZngQwBAgEwCgYIKoZIzj0EAwMDaAAwZQIx\nAOcCq1HW90OVznX+0RGU1cxAQXomvtgM8zItPZCuFQ8jSBJSjz5keROv9aYsAm5V\nsQIwJonMaAFi54mrfhfoFNZEfuNMSQ6/bIBiNLiyoX46FohQvKeIoJ99cx7sUkFN\n7uJW\n-----END CERTIFICATE-----\n"
 }
 
-fn mistral_anchor_der() -> bytes !IO {
+fn mistral_anchor_pems() -> Vec<str> !IO {
+    let pems: Vec<str> = vec_new()
     let f = env("BUCHNATIVE_MISTRAL_ANCHOR_FILE")?
     if f != "" {
         if file_readable(f)? == 1 {
-            let pem = read_file(f)?
-            return pem_der_block(pem, "CERTIFICATE")
+            vec_push(pems, read_file(f)?)
         }
     }
-    return pem_der_block(mistral_anchor_pem(), "CERTIFICATE")
+    vec_push(pems, mistral_anchor_we6_pem())
+    vec_push(pems, mistral_anchor_we1_pem())
+    return pems
+}
+
+// POST към Mistral с автоматичен резервен anchor при смяна на издателя.
+fn mistral_post(url: str, headers: Map<str, str>, body: str, timeout_s: i64) -> HttpResponse !IO !Net !Random {
+    let pems = mistral_anchor_pems()?
+    let mut last = http_resp_bad()
+    let mut i: i64 = 0
+    while i < vec_len(pems) {
+        let anchor = pem_der_block(vec_get(pems, i), "CERTIFICATE")
+        let resp = http_request_anchor("POST", url, headers, body, timeout_s, anchor)?
+        if resp.ok == 1 || str_find(resp.err, "cert") < 0 {
+            return resp
+        }
+        last = resp
+        i = i + 1
+    }
+    return last
 }
 
 fn mistral_key_from_settings(raw: str) -> str {
@@ -244,8 +268,7 @@ fn mistral_parse_address_ex(api_key: str, raw: str, cc: str, hint_city: str, hin
     map_set(headers, "authorization", concat("Bearer ", api_key))
     map_set(headers, "content-type", "application/json")
     map_set(headers, "user-agent", "buchnative/0.1")
-    let anchor = mistral_anchor_der()?
-    let resp = http_request_anchor("POST", mistral_chat_url(), headers, jobj_encode(req), 30, anchor)?
+    let resp = mistral_post(mistral_chat_url(), headers, jobj_encode(req), 30)?
     if resp.ok == 0 || resp.status != 200 {
         return addr_parts_empty()
     }
