@@ -41,6 +41,14 @@ const GROUPS: { titleKey: string; items: { id: string; labelKey: string }[] }[] 
     ],
   },
   {
+    titleKey: "roles.g.payroll",
+    items: [
+      { id: "payroll:read", labelKey: "roles.p.read" },
+      { id: "payroll:write", labelKey: "roles.p.write" },
+      { id: "payroll:post", labelKey: "roles.p.post" },
+    ],
+  },
+  {
     titleKey: "roles.g.documents",
     items: [
       { id: "document:read", labelKey: "roles.p.read" },

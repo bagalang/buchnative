@@ -9,6 +9,7 @@ import { IconButton } from "../../components/IconButton";
 interface Role {
   id: number;
   name: string;
+  permissions?: string[] | string;
 }
 
 interface User {
@@ -123,6 +124,22 @@ function UsersInner() {
 
   const roleName = (id: number) => roles.find((r) => r.id === id)?.name ?? "";
 
+  const roleHasPayroll = (id: number) => {
+    const r = roles.find((x) => x.id === id);
+    if (!r) return false;
+    let perms: string[] = [];
+    if (Array.isArray(r.permissions)) perms = r.permissions.map(String);
+    else if (typeof r.permissions === "string") {
+      try {
+        const p = JSON.parse(r.permissions);
+        if (Array.isArray(p)) perms = p.map(String);
+      } catch {
+        perms = [];
+      }
+    }
+    return perms.includes("*") || perms.some((p) => p === "payroll" || p.startsWith("payroll:"));
+  };
+
   const filtered = useMemo(() => {
     const s = q.trim().toLowerCase();
     if (!s) return rows;
@@ -170,7 +187,14 @@ function UsersInner() {
                 <tr key={u.id}>
                   <td>{u.name}</td>
                   <td>{u.email}</td>
-                  <td>{roleName(u.role_id)}</td>
+                  <td>
+                    {roleName(u.role_id)}
+                    {roleHasPayroll(u.role_id) && (
+                      <span className="badge badge-success" style={{ marginLeft: 6 }}>
+                        {t("payroll.dashboard").split(" ")[0]}
+                      </span>
+                    )}
+                  </td>
                   <td>{Number(u.is_active) === 1 ? "✓" : ""}</td>
                   <td>{Number(u.is_super_admin) === 1 ? "✓" : ""}</td>
                   <td>

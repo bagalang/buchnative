@@ -18,7 +18,7 @@ import "chronobaga/src/chrono.baga"
 // ── endpoints ─────────────────────────────────────────────────────────────
 
 fn act_pay_rate_categories(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
-    let auth = act_require_perm(ctx, db, "accounting:read")?
+    let auth = act_require_perm(ctx, db, "payroll:read")?
     if auth.ok == 0 {
         return auth.out
     }

@@ -949,4 +949,10 @@ export const bgB = {
   "pr.tab.alloc": "Разпределение 612",
   "pr.tab.entries": "Записи",
 
+  "roles.g.payroll": "ТРЗ (заплати)",
+  "security.payroll_title": "ТРЗ достъп",
+  "security.payroll_hint": "Достъпът до ТРЗ се дава с права payroll:read / payroll:write / payroll:post в Роли и Потребители.",
+  "security.payroll_roles": "Роли",
+  "security.payroll_users": "Потребители",
+
 };

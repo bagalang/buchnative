@@ -6,6 +6,7 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import { RequireAuth } from "../../components/RequireAuth";
 import { useI18n } from "../../components/I18nProvider";
 import { api } from "../../lib/api";
+import Link from "next/link";
 
 interface Me {
   totp_enabled?: number;
@@ -152,6 +153,14 @@ function SecurityInner() {
             </button>
           </form>
         )}
+      </div>
+      <div className="card content" style={{ marginTop: 12 }}>
+        <h2 className="invoice-section-title">{t("security.payroll_title")}</h2>
+        <p className="muted">{t("security.payroll_hint")}</p>
+        <div className="btn-row wrap">
+          <Link className="btn btn-sm" href="/roles">{t("security.payroll_roles")}</Link>
+          <Link className="btn btn-sm" href="/users">{t("security.payroll_users")}</Link>
+        </div>
       </div>
     </div>
   );

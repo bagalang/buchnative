@@ -948,4 +948,10 @@ export const enB = {
   "pr.tab.alloc": "612 allocation",
   "pr.tab.entries": "Journal entries",
 
+  "roles.g.payroll": "Payroll",
+  "security.payroll_title": "Payroll access",
+  "security.payroll_hint": "Payroll access is granted via payroll:read / payroll:write / payroll:post in Roles and Users.",
+  "security.payroll_roles": "Roles",
+  "security.payroll_users": "Users",
+
 };

@@ -27,8 +27,21 @@ struct PayCtx {
     out: FmrOut
 }
 
+fn pay_perm_of(perm: str) -> str {
+    if perm == "accounting:read" {
+        return "payroll:read"
+    }
+    if perm == "accounting:write" {
+        return "payroll:write"
+    }
+    if perm == "accounting:post" {
+        return "payroll:post"
+    }
+    return perm
+}
+
 fn pay_begin(ctx: FmrCtx, db: OrmDb, perm: str) -> PayCtx !IO !Net {
-    let auth = act_require_perm(ctx, db, perm)?
+    let auth = act_require_perm(ctx, db, pay_perm_of(perm))?
     if auth.ok == 0 {
         return PayCtx { ok: 0, company_id: 0, sub: "", db: db, out: auth.out }
     }
