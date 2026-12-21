@@ -18,7 +18,7 @@ import {
   setActiveCompany,
 } from "../lib/api";
 
-const NAV_ITEMS = [
+const ACCOUNTING_NAV = [
   { href: "/", key: "nav.dashboard" },
   { href: "/companies", key: "nav.companies" },
   { href: "/settings", key: "nav.settings" },
@@ -36,6 +36,29 @@ const NAV_ITEMS = [
   { href: "/production-receipts", key: "nav.production_receipts" },
   { href: "/material-issues", key: "nav.material_issues" },
   { href: "/stock", key: "nav.stock" },
+  { href: "/journal", key: "nav.journal" },
+  { href: "/reports", key: "nav.reports" },
+  { href: "/opening-balances", key: "nav.opening_balances" },
+  { href: "/accounting-periods", key: "nav.periods" },
+  { href: "/audit", key: "nav.audit" },
+  { href: "/vat", key: "nav.vat" },
+  { href: "/margin", key: "nav.margin" },
+  { href: "/oss", key: "nav.oss" },
+  { href: "/dividends", key: "nav.dividends" },
+  { href: "/exchange-rates", key: "nav.exchange_rates" },
+  { href: "/fx", key: "nav.fx" },
+  { href: "/saft", key: "nav.saft" },
+  { href: "/saft-movement-mappings", key: "nav.saft_mappings" },
+  { href: "/nomenclatures", key: "nav.nomenclatures" },
+  { href: "/fixed-assets", key: "nav.fixed_assets" },
+  { href: "/admin", key: "nav.admin" },
+  { href: "/security", key: "nav.security" },
+  { href: "/profile", key: "nav.profile" },
+  { href: "/users", key: "nav.users" },
+  { href: "/roles", key: "nav.roles" },
+];
+
+const PAYROLL_NAV = [
   { href: "/payroll", key: "payroll.dashboard" },
   { href: "/payroll/employees", key: "payroll.employees" },
   { href: "/payroll/positions", key: "payroll.positions" },
@@ -60,27 +83,14 @@ const NAV_ITEMS = [
   { href: "/payroll/self-insured", key: "payroll.self_insured" },
   { href: "/payroll/annual-reports", key: "payroll.annual_reports" },
   { href: "/payroll/settings", key: "payroll.settings" },
-  { href: "/journal", key: "nav.journal" },
-  { href: "/reports", key: "nav.reports" },
-  { href: "/opening-balances", key: "nav.opening_balances" },
-  { href: "/accounting-periods", key: "nav.periods" },
-  { href: "/audit", key: "nav.audit" },
-  { href: "/vat", key: "nav.vat" },
-  { href: "/margin", key: "nav.margin" },
-  { href: "/oss", key: "nav.oss" },
-  { href: "/dividends", key: "nav.dividends" },
-  { href: "/exchange-rates", key: "nav.exchange_rates" },
-  { href: "/fx", key: "nav.fx" },
-  { href: "/saft", key: "nav.saft" },
-  { href: "/saft-movement-mappings", key: "nav.saft_mappings" },
-  { href: "/nomenclatures", key: "nav.nomenclatures" },
-  { href: "/fixed-assets", key: "nav.fixed_assets" },
-  { href: "/admin", key: "nav.admin" },
-  { href: "/security", key: "nav.security" },
-  { href: "/profile", key: "nav.profile" },
-  { href: "/users", key: "nav.users" },
-  { href: "/roles", key: "nav.roles" },
 ];
+
+type AppId = "accounting" | "payroll";
+
+const APP_HOME: Record<AppId, string> = {
+  accounting: "/",
+  payroll: "/payroll",
+};
 
 export function AppShell({ children }: { children: ReactNode }) {
   const { t, lang, setLang } = useI18n();
@@ -138,15 +148,25 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const activeCompany = companies.find((c) => c.id === activeId);
 
+  const app: AppId = pathname.startsWith("/payroll") ? "payroll" : "accounting";
+  const navItems = app === "payroll" ? PAYROLL_NAV : ACCOUNTING_NAV;
+  const apps: { id: AppId; labelKey: string }[] = [
+    { id: "accounting", labelKey: "app.accounting" },
+    { id: "payroll", labelKey: "app.payroll" },
+  ];
+
   return (
     <div className="shell">
       <aside className="sidebar">
-        <div className="sidebar-brand">{t("app.name")}</div>
+        <div className="sidebar-brand">
+          {t("app.name")}
+          <span className="sidebar-app">{t(`app.${app}`)}</span>
+        </div>
         <nav className="sidebar-nav">
-          {NAV_ITEMS.map((item) => {
+          {navItems.map((item) => {
             const active =
-              item.href === "/"
-                ? pathname === "/"
+              item.href === APP_HOME[app]
+                ? pathname === APP_HOME[app]
                 : pathname.startsWith(item.href);
             return (
               <Link
@@ -162,6 +182,17 @@ export function AppShell({ children }: { children: ReactNode }) {
       </aside>
       <div className="shell-main">
         <header className="topbar">
+          <div className="topbar-apps">
+            {apps.map((a) => (
+              <button
+                key={a.id}
+                className={`btn btn-sm app-switch${app === a.id ? " app-switch-active" : " btn-ghost"}`}
+                onClick={() => router.push(APP_HOME[a.id])}
+              >
+                {t(a.labelKey)}
+              </button>
+            ))}
+          </div>
           <div className="topbar-company">
             <span className="muted">{t("active.label")}:</span>
             <select
@@ -198,6 +229,9 @@ export function AppShell({ children }: { children: ReactNode }) {
             >
               {theme === "dark" ? "☀" : "☾"}
             </button>
+            <Link href="/profile" className="btn btn-ghost btn-sm">
+              {t("nav.profile")}
+            </Link>
             <button className="btn btn-ghost btn-sm" onClick={handleLogout}>
               {t("nav.logout")}
             </button>

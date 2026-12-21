@@ -363,6 +363,8 @@ textarea {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
   padding: 12px 24px;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
@@ -741,4 +743,29 @@ textarea {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   font-weight: 600;
+}
+
+.topbar-apps {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 12px;
+  border-right: 1px solid var(--border);
+}
+
+.app-switch {
+  font-weight: 600;
+}
+
+.app-switch-active {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.sidebar-app {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-muted);
+  margin-top: 2px;
 }
