@@ -19,7 +19,7 @@ services:
     restart: unless-stopped
     network_mode: host
     environment:
-      LSMPORT: "16579"
+      LSMPORT: "${ROCKS_PORT:-16579}"
       # rocksbaga ползва LSMPATH като ПРЕФИКС на файл (излиза /data/rocks.wal),
       # не като директория — затова префиксът е вътре във волюма, иначе данните
       # се пишат в контейнерния слой и се губят при всяко рестартиране.
@@ -32,7 +32,7 @@ services:
       # sidecar-ът не може да ги прочете.
       - backup-staging:/backup
     healthcheck:
-      test: ["CMD-SHELL", "bash -c 'echo >/dev/tcp/127.0.0.1/16579'"]
+      test: ["CMD-SHELL", "bash -c 'echo >/dev/tcp/127.0.0.1/${ROCKS_PORT:-16579}'"]
       interval: 10s
       timeout: 3s
       retries: 20
@@ -52,10 +52,10 @@ services:
       rocksbaga:
         condition: service_healthy
     environment:
-      PORT: "8080"
+      PORT: "${BACKEND_PORT:-8080}"
       ORM_BACKEND: drock
       DROCK_HOST: "127.0.0.1"
-      DROCK_PORT: "16579"
+      DROCK_PORT: "${ROCKS_PORT:-16579}"
       FMR_WORKERS: "8"
       FMR_LOG: "1"
       FMR_CORS: ${FMR_CORS:-}
@@ -63,9 +63,9 @@ services:
       FMR_JWT_TTL_SEC: ${FMR_JWT_TTL_SEC:-604800}
       FMR_TITLE: buchnative
       FMR_VERSION: "0.11.1"
-      BUCHNATIVE_SIDECAR: http://127.0.0.1:5050
+      BUCHNATIVE_SIDECAR: http://127.0.0.1:${SIDECAR_PORT:-5050}
     healthcheck:
-      test: ["CMD-SHELL", "bash -c 'echo >/dev/tcp/127.0.0.1/8080'"]
+      test: ["CMD-SHELL", "bash -c 'echo >/dev/tcp/127.0.0.1/${BACKEND_PORT:-8080}'"]
       interval: 10s
       timeout: 3s
       retries: 12
@@ -84,13 +84,13 @@ services:
       - ../scripts/py:/app:ro
       - backup-staging:/backup
     environment:
-      BUCHNATIVE_SIDECAR_PORT: "5050"
+      BUCHNATIVE_SIDECAR_PORT: "${SIDECAR_PORT:-5050}"
       BACKUP_STAGING: "/backup"
       # ORM_BACKEND избира с какво sidecar-ът да работи: drock/rocks —
       # RESP2 към rocksbaga (BACKUP checkpoint + S3).
       ORM_BACKEND: drock
       DROCK_HOST: "127.0.0.1"
-      DROCK_PORT: "16579"
+      DROCK_PORT: "${ROCKS_PORT:-16579}"
     command: ["sh", "-c", "pip install -q -r requirements.txt && python sidecar.py"]
 
   frontend:
@@ -99,14 +99,15 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile.frontend
       args:
-        BUCHNATIVE_API_PROXY: http://127.0.0.1:8080
+        BUCHNATIVE_API_PROXY: http://127.0.0.1:${BACKEND_PORT:-8080}
     restart: unless-stopped
     network_mode: host
     depends_on:
       backend:
         condition: service_healthy
     environment:
-      BUCHNATIVE_API_PROXY: http://127.0.0.1:8080
+      BUCHNATIVE_API_PROXY: http://127.0.0.1:${BACKEND_PORT:-8080}
+    command: ["npm", "run", "start", "--", "--port", "${FRONTEND_PORT:-3000}", "--hostname", "0.0.0.0"]
 
 volumes:
   rocks-data:
