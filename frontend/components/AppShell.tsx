@@ -95,7 +95,7 @@ const APP_HOME: Record<AppId, string> = {
 export function AppShell({ children }: { children: ReactNode }) {
   const { t, lang, setLang } = useI18n();
   const { theme, toggleTheme } = useTheme();
-  const { logout } = useAuth();
+  const { logout, can, isSuperAdmin } = useAuth();
   const pathname = usePathname();
   const router = useRouter();
 
@@ -150,9 +150,10 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const app: AppId = pathname.startsWith("/payroll") ? "payroll" : "accounting";
   const navItems = app === "payroll" ? PAYROLL_NAV : ACCOUNTING_NAV;
+  const showPayroll = isSuperAdmin || can("payroll:read") || can("payroll:write") || can("payroll:post") || can("payroll");
   const apps: { id: AppId; labelKey: string }[] = [
     { id: "accounting", labelKey: "app.accounting" },
-    { id: "payroll", labelKey: "app.payroll" },
+    ...(showPayroll ? [{ id: "payroll" as AppId, labelKey: "app.payroll" }] : []),
   ];
 
   return (

@@ -7,6 +7,7 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { RequireAuth } from "../../components/RequireAuth";
 import { useI18n } from "../../components/I18nProvider";
+import { useAuth } from "../../components/AuthProvider";
 import { DocumentSeriesTab, DocSeries } from "../../components/DocumentSeriesTab";
 import { ClosingSettingsTab } from "../../components/ClosingSettingsTab";
 import { SettingsStockTab } from "../../components/SettingsStockTab";
@@ -15,6 +16,7 @@ import { SettingsVatOpsTab } from "../../components/SettingsVatOpsTab";
 import { FsFormulasTab } from "../../components/FsFormulasTab";
 import { SettingsCompanyTab } from "../../components/SettingsCompanyTab";
 import { SettingsSaftTab } from "../../components/SettingsSaftTab";
+import { SettingsUsersTab } from "../../components/SettingsUsersTab";
 import {
   EMPTY_LOC,
   EMPTY_OWNER,
@@ -48,7 +50,8 @@ function parseKeys(raw: unknown): { mistral_api_key: string; zhipu_api_key: stri
 function SettingsInner() {
   const { t } = useI18n();
   const [activeId, setActiveId] = useState(0);
-  const [tab, setTab] = useState<0 | 1 | 2 | 3 | 4 | 5 | 6 | 7>(0);
+  const [tab, setTab] = useState<0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8>(0);
+  const { can, isSuperAdmin } = useAuth();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [splitting, setSplitting] = useState(false);
@@ -520,6 +523,14 @@ function SettingsInner() {
         >
           {t("settings.tab.vatops")}
         </button>
+        {(isSuperAdmin || can("user:read")) && (
+          <button
+            className={`tab${tab === 8 ? " tab-active" : ""}`}
+            onClick={() => setTab(8)}
+          >
+            {t("settings.tab.users")}
+          </button>
+        )}
       </div>
 
       {tab === 0 && (
@@ -596,6 +607,7 @@ function SettingsInner() {
       {tab === 5 && <SettingsStockTab />}
       {tab === 6 && <SettingsAutomationTab />}
       {tab === 7 && <SettingsVatOpsTab />}
+      {tab === 8 && (isSuperAdmin || can("user:read")) && <SettingsUsersTab companyId={activeId} />}
     </>
   );
 }

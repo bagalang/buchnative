@@ -955,4 +955,20 @@ export const bgB = {
   "security.payroll_roles": "Роли",
   "security.payroll_users": "Потребители",
 
+  // потребители/архив/имейл
+  "settings.users.title": "Потребители на фирмата",
+  "settings.users.hint": "Име и парола са задължителни само за нов акаунт (парола минимум 8 знака). За съществуващ потребител са нужни само имейл и роля.",
+  "settings.users.add": "Добави потребител",
+  "settings.users.empty": "Няма потребители във фирмата",
+  "settings.users.remove": "Премахни",
+  "confirm.ok": "Имейлът е потвърден. Можете да влезете.",
+  "confirm.title": "Потвърждение на имейл",
+  "confirm.hint": "Потвърдете имейла, за да завършите регистрацията.",
+  "confirm.no_token": "Липсва токен в адреса.",
+  "confirm.submit": "Потвърди",
+  "companies.import_ok": "Архивът е импортиран като нова фирма.",
+  "companies.importing": "Импортиране…",
+  "companies.import": "Импорт на архив",
+  "settings.tab.users": "Потребители",
+
 };

@@ -954,4 +954,20 @@ export const enB = {
   "security.payroll_roles": "Roles",
   "security.payroll_users": "Users",
 
+  // потребители/архив/имейл
+  "settings.users.title": "Company users",
+  "settings.users.hint": "Name and password are required only for a new account (password at least 8 characters). For an existing user only email and role are needed.",
+  "settings.users.add": "Add user",
+  "settings.users.empty": "No users in this company",
+  "settings.users.remove": "Remove",
+  "confirm.ok": "Email confirmed. You can sign in.",
+  "confirm.title": "Confirm email",
+  "confirm.hint": "Confirm your email to complete the registration.",
+  "confirm.no_token": "Missing token in the URL.",
+  "confirm.submit": "Confirm",
+  "companies.import_ok": "Archive imported as a new company.",
+  "companies.importing": "Importing…",
+  "companies.import": "Import archive",
+  "settings.tab.users": "Users",
+
 };

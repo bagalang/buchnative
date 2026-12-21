@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useMemo, useState, FormEvent } from "react";
 import { api, ListResponse } from "../lib/api";
 import { useI18n } from "./I18nProvider";
+import { useAuth } from "./AuthProvider";
 import { IconButton } from "./IconButton";
 
 export interface SelectOption {
@@ -81,6 +82,7 @@ export interface CrudConfig {
   // Текст в клетката. null = стандартното поле.
   columnText?: (column: string, rec: Record<string, unknown>) => string | null;
   rowAction?: RowAction;
+  superadminAction?: RowAction;
   vies?: ViesConfig;
   addressSplit?: AddressSplitConfig;
 }
@@ -100,6 +102,7 @@ function cellText(rec: Record_, field: FieldDef, t: (k: string) => string): stri
 
 export function CrudPage({ config }: { config: CrudConfig }) {
   const { t } = useI18n();
+  const { isSuperAdmin } = useAuth();
   const [rows, setRows] = useState<Record_[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -388,6 +391,15 @@ export function CrudPage({ config }: { config: CrudConfig }) {
                           onClick={() => config.rowAction?.onClick(rec)}
                         >
                           {t(config.rowAction.labelKey)}
+                        </button>
+                      )}
+                      {config.superadminAction && isSuperAdmin && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => config.superadminAction?.onClick(rec)}
+                        >
+                          {t(config.superadminAction.labelKey)}
                         </button>
                       )}
                       <IconButton
