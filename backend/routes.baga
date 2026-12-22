@@ -185,7 +185,7 @@ fn fmr_build_app() -> FmrApp !IO {
     app = fmr_route_meta(app, "GET", "/v1/vat/registers", RID_VAT_REGISTERS(), "", "vat", 0, "", "VatRegisters", "200", "period")
     app = fmr_route_meta(app, "GET", "/v1/vat/return", RID_VAT_RETURN(), "", "vat", 0, "", "VatReturn", "200", "period")
     app = fmr_route_meta(app, "GET", "/v1/vat/export", RID_VAT_EXPORT(), "", "vat", 0, "", "-", "200", "period,type:s")
-    app = fmr_route_meta(app, "GET", "/v1/saft/export", RID_SAFT_EXPORT(), "", "saft", 0, "", "-", "200", "period,mode")
+    app = fmr_route_meta(app, "GET", "/v1/saft/export", RID_SAFT_EXPORT(), "", "saft", 0, "", "-", "200", "period,mode,date_from,date_to")
     app = fmr_route_meta(app, "GET", "/v1/saft/nomenclatures", RID_SAFT_NOMS(), "", "saft", 0, "", "SaftNomenclatureList", "200", "kind:s,search:s,limit,offset")
     app = fmr_route_meta(app, "GET", "/v1/fixed-asset-categories", RID_FA_CATEGORIES_INDEX(), "", "fixed-assets", 0, "", "FacList", "200", "")
     app = fmr_route_meta(app, "POST", "/v1/fixed-asset-categories", RID_FA_CATEGORIES_CREATE(), "", "fixed-assets", 0, "FacCreate", "Fac", "201", "")

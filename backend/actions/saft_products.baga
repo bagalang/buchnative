@@ -1,0 +1,156 @@
+// actions/saft_products.baga — UOMTable и Products за месечен/при поискване SAF-T.
+
+import "../models/product.baga"
+import "../models/unit_catalog.baga"
+import "ormbaga/orm.baga"
+import "xmlbaga/xml.baga"
+import "utf8_clip.baga"
+import "std/str/str.baga"
+
+struct SftProd {
+    ok: i64,
+    err: str,
+    db: OrmDb,
+    xml: str
+}
+
+fn sftp_clip(s: str, n: i64) -> str {
+    let t = str_trim(s)
+    if t == "" || n <= 0 {
+        return ""
+    }
+    if len(t) <= n {
+        return t
+    }
+    return utf8_clip(t, n)
+}
+
+fn sftp_or_clip(s: str, n: i64, fb: str) -> str {
+    let t = sftp_clip(s, n)
+    if t == "" {
+        return fb
+    }
+    return t
+}
+
+fn sftp_co(row_co: i64, cid: i64) -> i64 {
+    if cid <= 0 {
+        return 1
+    }
+    if row_co == 0 || row_co == cid {
+        return 1
+    }
+    return 0
+}
+
+fn sftp_text(name: str, value: str) -> str {
+    return xml_elem(name, xml_attrs_new(), value)
+}
+
+fn sftp_unit_code(unit: str) -> str {
+    let u = sftp_clip(unit, 9)
+    if u == "" {
+        return "C62"
+    }
+    return u
+}
+
+fn sftp_unit_name(code: str) -> str {
+    let rows = unit_catalog_rows()
+    let mut i: i64 = 0
+    while i < vec_len(rows) {
+        let p = str_split(vec_get(rows, i), "|")
+        if vec_len(p) > 1 && vec_get(p, 0) == code {
+            let nm = sftp_clip(vec_get(p, 1), 256)
+            if nm != "" {
+                return nm
+            }
+        }
+        i = i + 1
+    }
+    if code == "" {
+        return "Единица"
+    }
+    return sftp_clip(code, 256)
+}
+
+fn sftp_cn8(raw: str, is_service: i64) -> str {
+    let t = sftp_clip(raw, 18)
+    if t != "" {
+        return t
+    }
+    if is_service == 1 {
+        return "00000000"
+    }
+    return "0"
+}
+
+fn sft_uom_products(db: OrmDb, company_id: i64) -> SftProd !IO !Net {
+    let pq = product_all(db)?
+    if orm_ok_q(pq) == 0 {
+        return SftProd { ok: 0, err: orm_err_q(pq), db: orm_db_q(pq), xml: "" }
+    }
+    let units: Vec<str> = vec_new()
+    let mut i: i64 = 0
+    while i < orm_nrows(pq) {
+        if sftp_co(orm_cell_by_i64(pq, i, "company_id"), company_id) == 1 {
+            let u = sftp_unit_code(orm_cell_by(pq, i, "unit"))
+            let mut found: i64 = 0
+            let mut j: i64 = 0
+            while j < vec_len(units) {
+                if vec_get(units, j) == u {
+                    found = 1
+                }
+                j = j + 1
+            }
+            if found == 0 {
+                vec_push(units, u)
+            }
+        }
+        i = i + 1
+    }
+    if vec_len(units) == 0 {
+        vec_push(units, "C62")
+    }
+    let mut xml = ""
+    xml = concat(xml, xml_open("nsSAFT:UOMTable", xml_attrs_new()))
+    i = 0
+    while i < vec_len(units) {
+        let u = vec_get(units, i)
+        xml = concat(xml, xml_open("nsSAFT:UOMTableEntry", xml_attrs_new()))
+        xml = concat(xml, sftp_text("nsSAFT:UnitOfMeasure", u))
+        xml = concat(xml, sftp_text("nsSAFT:Description", sftp_unit_name(u)))
+        xml = concat(xml, xml_close("nsSAFT:UOMTableEntry"))
+        i = i + 1
+    }
+    xml = concat(xml, xml_close("nsSAFT:UOMTable"))
+    xml = concat(xml, xml_open("nsSAFT:Products", xml_attrs_new()))
+    i = 0
+    while i < orm_nrows(pq) {
+        if sftp_co(orm_cell_by_i64(pq, i, "company_id"), company_id) == 1 {
+            let code = sftp_or_clip(orm_cell_by(pq, i, "code"), 70, "0")
+            let mut name = sftp_or_clip(orm_cell_by(pq, i, "name"), 256, code)
+            if name == "" {
+                name = code
+            }
+            let mut gs = "01"
+            let svc = orm_cell_by_i64(pq, i, "is_service")
+            if svc == 1 {
+                gs = "02"
+            }
+            let u = sftp_unit_code(orm_cell_by(pq, i, "unit"))
+            xml = concat(xml, xml_open("nsSAFT:Product", xml_attrs_new()))
+            xml = concat(xml, sftp_text("nsSAFT:ProductCode", code))
+            xml = concat(xml, sftp_text("nsSAFT:GoodsServicesID", gs))
+            xml = concat(xml, sftp_text("nsSAFT:Description", name))
+            xml = concat(xml, sftp_text("nsSAFT:ProductCommodityCode", sftp_cn8(orm_cell_by(pq, i, "cn8_code"), svc)))
+            xml = concat(xml, sftp_text("nsSAFT:UOMBase", u))
+            xml = concat(xml, sftp_text("nsSAFT:UOMStandard", u))
+            xml = concat(xml, sftp_text("nsSAFT:UOMToUOMBaseConversionFactor", "1"))
+            xml = concat(xml, xml_close("nsSAFT:Product"))
+        }
+        i = i + 1
+    }
+    xml = concat(xml, xml_close("nsSAFT:Products"))
+    return SftProd { ok: 1, err: "", db: orm_db_q(pq), xml: xml }
+}

@@ -11,6 +11,8 @@ import "audit.baga"
 import "acl.baga"
 import "active_company.baga"
 import "mistral.baga"
+import "saft.baga"
+import "saft_validate.baga"
 import "fmrbaga/app.baga"
 import "fmrbaga/ctx.baga"
 import "fmrbaga/action.baga"
@@ -165,71 +167,22 @@ fn act_saft_preview(ctx: FmrCtx, db: OrmDb) -> FmrOut !IO !Net {
     if orm_ok_db(db) == 0 {
         return act_err(db, 503, "database unavailable")
     }
-    let ac = active_company_id(db, auth.ctx.user_sub)?
-    if ac.id <= 0 {
-        return act_err(ac.db, 422, "няма активна фирма за експорт")
-    }
-    let cq = company_find(ac.db, ac.id)?
-    if orm_ok_q(cq) == 0 || orm_nrows(cq) < 1 {
-        return act_err(orm_db_q(cq), 422, "няма фирма за експорт")
-    }
-    let mut mode = fmr_query(ctx, "mode")
+    let mut mode = str_trim(fmr_query(ctx, "mode"))
     if mode != "annual" && mode != "ondemand" {
         mode = "monthly"
     }
-    let mut errors = jarr_new()
-    let name = str_trim(orm_cell_by(cq, 0, "name"))
-    let eik = str_trim(orm_cell_by(cq, 0, "eik"))
-    let mut cur = orm_cell_by(cq, 0, "currency")
-    if cur == "" {
-        cur = "BGN"
+    let ex = act_saft_export(ctx, db)?
+    if ex.resp.status != 200 {
+        return ex
     }
-    if name == "" {
-        let mut e = jobj_new()
-        e = jobj_str(e, "code", "header.Company.Name")
-        e = jobj_str(e, "message", "липсва име на фирмата")
-        errors = jarr_obj(errors, e)
-    }
-    if eik == "" {
-        let mut e = jobj_new()
-        e = jobj_str(e, "code", "header.Company.RegistrationNumber")
-        e = jobj_str(e, "message", "липсва ЕИК")
-        errors = jarr_obj(errors, e)
-    }
-    let aq = account_all(orm_db_q(cq))?
-    let acct_count = orm_nrows(aq)
-    if acct_count == 0 {
-        let mut e = jobj_new()
-        e = jobj_str(e, "code", "master.accounts")
-        e = jobj_str(e, "message", "MasterFiles няма сметки")
-        errors = jarr_obj(errors, e)
-    }
-    let cpq = kv_where_star(orm_db_q(cq), "counterparts", "company_id", int_to_str(ac.id))?
-    let iq = kv_where_star(orm_db_q(cq), "invoices", "company_id", int_to_str(ac.id))?
-    let jq = kv_where_star(orm_db_q(cq), "journal_entries", "company_id", int_to_str(ac.id))?
-    let mut warnings = jarr_new()
-    if orm_ok_q(cpq) == 1 && orm_nrows(cpq) == 0 {
-        let mut w = jobj_new()
-        w = jobj_str(w, "code", "master.parties")
-        w = jobj_str(w, "message", "няма контрагенти (Customers/Suppliers) в MasterFiles")
-        warnings = jarr_obj(warnings, w)
-    }
-    let mut counts = jobj_new()
-    counts = jobj_i64(counts, "accounts", acct_count)
-    counts = jobj_i64(counts, "counterparts", orm_nrows(cpq))
-    counts = jobj_i64(counts, "invoices", orm_nrows(iq))
-    counts = jobj_i64(counts, "journal_entries", orm_nrows(jq))
-    let mut valid: i64 = 1
-    if vec_len(errors.items) > 0 {
-        valid = 0
-    }
+    let vres = saft_validate_xml(ex.resp.body, mode)
     let mut v = jobj_new()
-    v = jobj_bool(v, "valid", valid)
-    v = jobj_raw(v, "errors", jarr_encode(errors))
-    v = jobj_raw(v, "warnings", jarr_encode(warnings))
-    v = jobj_obj(v, "counts", counts)
-    v = jobj_str(v, "mode", mode)
+    v = jobj_bool(v, "valid", vres.valid)
+    v = jobj_raw(v, "errors", jarr_encode(vres.errors))
+    v = jobj_raw(v, "warnings", jarr_encode(vres.warnings))
+    v = jobj_obj(v, "counts", vres.counts)
+    v = jobj_str(v, "mode", vres.mode)
     let mut o = jobj_new()
     o = jobj_obj(o, "validation", v)
-    return act_ok(orm_db_q(cq), o)
+    return act_ok(ex.db, o)
 }

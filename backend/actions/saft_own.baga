@@ -1,0 +1,252 @@
+// actions/saft_own.baga — Ownership секцията на заглавката (V1.0.3):
+// действителни собственици и крайни предприятия-майки на фирмата.
+
+import "../models/company_related.baga"
+import "../models/addr_saft.baga"
+import "ormbaga/orm.baga"
+import "xmlbaga/xml.baga"
+import "utf8_clip.baga"
+import "std/str/str.baga"
+
+struct SftOwn {
+    ok: i64,
+    err: str,
+    db: OrmDb,
+    xml: str
+}
+
+fn sft_own_clip(s: str, n: i64) -> str {
+    let t = str_trim(s)
+    if t == "" || n <= 0 {
+        return ""
+    }
+    if len(t) <= n {
+        return t
+    }
+    return utf8_clip(t, n)
+}
+
+fn sft_own_or_clip(s: str, n: i64, fb: str) -> str {
+    let t = sft_own_clip(s, n)
+    if t == "" {
+        return fb
+    }
+    return t
+}
+
+fn sft_own_country(raw: str) -> str {
+    let t = str_trim(raw)
+    if len(t) != 2 {
+        return "BG"
+    }
+    let mut out = ""
+    let mut i: i64 = 0
+    while i < 2 {
+        let c = char_at(t, i)
+        let mut x = c
+        if c >= 97 && c <= 122 {
+            x = c - 32
+        }
+        if x < 65 || x > 90 {
+            return "BG"
+        }
+        out = concat(out, chr(x))
+        i = i + 1
+    }
+    return out
+}
+
+fn sft_own_join(first: str, last: str) -> str {
+    let a = str_trim(first)
+    let b = str_trim(last)
+    if a == "" {
+        return b
+    }
+    if b == "" {
+        return a
+    }
+    return str_trim(concat(concat(a, " "), b))
+}
+
+fn sft_own_group(raw: str) -> str {
+    let t = str_trim(raw)
+    if t == "1" || t == "2" || t == "3" || t == "4" || t == "5" {
+        return t
+    }
+    return "1"
+}
+
+fn sft_own_text(name: str, value: str) -> str {
+    return xml_elem(name, xml_attrs_new(), value)
+}
+
+fn sft_ownership(db: OrmDb, company_id: i64, company_name: str, company_eik: str, company_country: str, group_raw: str) -> SftOwn !IO !Net {
+    let bq = bown_by_company(db, company_id)?
+    if orm_ok_q(bq) == 0 {
+        return SftOwn { ok: 0, err: orm_err_q(bq), db: orm_db_q(bq), xml: "" }
+    }
+    let uq = upar_by_company(orm_db_q(bq), company_id)?
+    if orm_ok_q(uq) == 0 {
+        return SftOwn { ok: 0, err: orm_err_q(uq), db: orm_db_q(uq), xml: "" }
+    }
+    let names: Vec<str> = vec_new()
+    let egns: Vec<str> = vec_new()
+    let latin: Vec<str> = vec_new()
+    let foreign: Vec<str> = vec_new()
+    let mut bi: i64 = 0
+    while bi < orm_nrows(bq) {
+        let active = orm_cell_by_i64(bq, bi, "is_active")
+        if active != 0 {
+            let raw_cc = str_trim(orm_cell_by(bq, bi, "country"))
+            let cc = sft_own_country(raw_cc)
+            if raw_cc == "" || cc == "BG" {
+                let nm = sft_own_clip(sft_own_join(orm_cell_by(bq, bi, "first_name_bg"), orm_cell_by(bq, bi, "last_name_bg")), 70)
+                let egn = sft_own_clip(orm_cell_by(bq, bi, "egn"), 35)
+                if nm != "" {
+                    vec_push(names, nm)
+                }
+                if egn != "" {
+                    vec_push(egns, egn)
+                }
+            } else {
+                let mut nm = sft_own_join(orm_cell_by(bq, bi, "first_name_latin"), orm_cell_by(bq, bi, "last_name_latin"))
+                if nm == "" {
+                    nm = sft_own_join(orm_cell_by(bq, bi, "first_name_bg"), orm_cell_by(bq, bi, "last_name_bg"))
+                }
+                nm = sft_own_clip(nm, 70)
+                if nm != "" {
+                    vec_push(latin, nm)
+                    vec_push(foreign, cc)
+                }
+            }
+        }
+        bi = bi + 1
+    }
+    let bg_names: Vec<str> = vec_new()
+    let bg_uic: Vec<str> = vec_new()
+    let f_cyr: Vec<str> = vec_new()
+    let f_lat: Vec<str> = vec_new()
+    let f_cc: Vec<str> = vec_new()
+    let mut bg_lat = ""
+    let mut ui: i64 = 0
+    while ui < orm_nrows(uq) {
+        if orm_cell_by_i64(uq, ui, "is_active") != 0 {
+            let raw_cc = str_trim(orm_cell_by(uq, ui, "country"))
+            let cc = sft_own_country(raw_cc)
+            let name = sft_own_clip(orm_cell_by(uq, ui, "name_bg"), 70)
+            let lat_raw = orm_cell_by(uq, ui, "name_latin")
+            let mut lat = sft_own_clip(lat_raw, 70)
+            if lat == "" {
+                lat = name
+            }
+            let uic = sft_own_or_clip(orm_cell_by(uq, ui, "uic"), 35, "0")
+            if raw_cc == "" || cc == "BG" {
+                if name != "" {
+                    vec_push(bg_names, name)
+                    vec_push(bg_uic, uic)
+                    if bg_lat == "" {
+                        bg_lat = lat
+                    }
+                }
+            } else {
+                let mut cyr = name
+                if cyr == "" {
+                    cyr = lat
+                }
+                vec_push(f_cyr, cyr)
+                vec_push(f_lat, lat)
+                vec_push(f_cc, cc)
+            }
+        }
+        ui = ui + 1
+    }
+    let mut out_bg_names = bg_names
+    let mut out_bg_uic = bg_uic
+    let mut out_f_cyr = f_cyr
+    let mut out_f_lat = f_lat
+    let mut out_f_cc = f_cc
+    if vec_len(out_bg_names) == 0 && vec_len(out_f_cyr) == 0 {
+        let mut name = sft_own_clip(company_name, 70)
+        if name == "" {
+            name = "—"
+        }
+        let eik = sft_own_or_clip(company_eik, 35, "0")
+        out_bg_names = vec_new(); vec_push(out_bg_names, name)
+        out_bg_uic = vec_new(); vec_push(out_bg_uic, eik)
+        out_f_cyr = vec_new(); vec_push(out_f_cyr, name)
+        out_f_lat = vec_new(); vec_push(out_f_lat, name)
+        out_f_cc = vec_new(); vec_push(out_f_cc, "BG")
+    } else {
+        if vec_len(out_f_cyr) == 0 {
+            let name = vec_get(out_bg_names, 0)
+            let mut lat = bg_lat
+            if lat == "" {
+                lat = name
+            }
+            out_f_cyr = vec_new(); vec_push(out_f_cyr, name)
+            out_f_lat = vec_new(); vec_push(out_f_lat, lat)
+            out_f_cc = vec_new(); vec_push(out_f_cc, "BG")
+        } else {
+            if vec_len(out_bg_names) == 0 {
+                let name = vec_get(out_f_cyr, 0)
+                out_bg_names = vec_new(); vec_push(out_bg_names, name)
+                out_bg_uic = vec_new(); vec_push(out_bg_uic, "0")
+            }
+        }
+    }
+    let mut xml = ""
+    xml = concat(xml, xml_open("nsSAFT:Ownership", xml_attrs_new()))
+    xml = concat(xml, sft_own_text("nsSAFT:IsPartOfGroup", sft_own_group(group_raw)))
+    let mut i: i64 = 0
+    while i < vec_len(names) {
+        xml = concat(xml, sft_own_text("nsSAFT:BeneficialOwnerNameCyrillicBG", vec_get(names, i)))
+        i = i + 1
+    }
+    i = 0
+    while i < vec_len(egns) {
+        xml = concat(xml, sft_own_text("nsSAFT:BeneficialOwnerEGN", vec_get(egns, i)))
+        i = i + 1
+    }
+    i = 0
+    while i < vec_len(latin) {
+        xml = concat(xml, sft_own_text("nsSAFT:BeneficialOwnerNameLatinForeign", vec_get(latin, i)))
+        i = i + 1
+    }
+    i = 0
+    while i < vec_len(foreign) {
+        xml = concat(xml, sft_own_text("nsSAFT:BeneficialCountryForeign", vec_get(foreign, i)))
+        i = i + 1
+    }
+    i = 0
+    while i < vec_len(foreign) {
+        xml = concat(xml, sft_own_text("nsSAFT:BeneficialCountryForeignCode", vec_get(foreign, i)))
+        i = i + 1
+    }
+    i = 0
+    while i < vec_len(out_bg_names) {
+        xml = concat(xml, sft_own_text("nsSAFT:UltimateOwnerNameCyrillicBG", vec_get(out_bg_names, i)))
+        i = i + 1
+    }
+    i = 0
+    while i < vec_len(out_bg_uic) {
+        xml = concat(xml, sft_own_text("nsSAFT:UltimateOwnerUICBG", vec_get(out_bg_uic, i)))
+        i = i + 1
+    }
+    i = 0
+    while i < vec_len(out_f_cyr) {
+        xml = concat(xml, sft_own_text("nsSAFT:UltimateOwnerNameCyrillicForeign", vec_get(out_f_cyr, i)))
+        i = i + 1
+    }
+    i = 0
+    while i < vec_len(out_f_lat) {
+        xml = concat(xml, sft_own_text("nsSAFT:UltimateOwnerNameLatinForeign", vec_get(out_f_lat, i)))
+        i = i + 1
+    }
+    i = 0
+    while i < vec_len(out_f_cc) {
+        xml = concat(xml, sft_own_text("nsSAFT:CountryForeign", vec_get(out_f_cc, i)))
+        i = i + 1
+    }
+    xml = concat(xml, xml_close("nsSAFT:Ownership"))
+    return SftOwn { ok: 1, err: "", db: orm_db_q(uq), xml: xml }
+}

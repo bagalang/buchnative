@@ -1,4 +1,4 @@
-// models/saft_nom.baga — SAF-T BG номенклатури (НАП Structure_Definition V1.0.1).
+// models/saft_nom.baga — SAF-T BG номенклатури (НАП Structure_Definition V1.0.3).
 // Кодовете са стандартни: няма таблица. Същото като units / vat-exemptions.
 
 import "saft_nom_movements.baga"

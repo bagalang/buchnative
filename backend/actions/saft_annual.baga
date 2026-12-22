@@ -1,0 +1,319 @@
+// actions/saft_annual.baga — годишен SAF-T по BG_SAFT_Schema V1.0.3:
+// амортизируеми активи с Valuations, неамортизируеми — NonDepreciableAssetDetails.
+
+import "../models/fixed_asset.baga"
+import "vat_fmt.baga"
+import "bagadecimal/src/decimal.baga"
+import "xmlbaga/xml.baga"
+import "utf8_clip.baga"
+import "std/str/str.baga"
+
+struct SftAnnual {
+    ok: i64,
+    err: str,
+    db: OrmDb,
+    xml: str
+}
+
+fn sfta_clip(s: str, n: i64) -> str {
+    let t = str_trim(s)
+    if t == "" || n <= 0 {
+        return ""
+    }
+    if len(t) <= n {
+        return t
+    }
+    return utf8_clip(t, n)
+}
+
+fn sfta_or_clip(s: str, n: i64, fb: str) -> str {
+    let t = sfta_clip(s, n)
+    if t == "" {
+        return fb
+    }
+    return t
+}
+
+fn sfta_text(name: str, value: str) -> str {
+    return xml_elem(name, xml_attrs_new(), value)
+}
+
+fn sfta_opt(name: str, value: str) -> str {
+    let t = str_trim(value)
+    if t == "" {
+        return ""
+    }
+    return sfta_text(name, t)
+}
+
+fn sfta_money(name: str, amount: str) -> str {
+    return sfta_text(name, vat_money(vat_parse_amt(amount)))
+}
+
+fn sfta_sub(a: str, b: str) -> str {
+    let r = dec_sub(vat_parse_amt(a), vat_parse_amt(b))
+    let mut v = dec_zero()
+    if r.ok == 1 {
+        v = r.value
+    }
+    return vat_money(v)
+}
+
+fn sfta_nz(s: str) -> i64 {
+    let d = vat_parse_amt(s)
+    if dec_is_zero(d) == 1 {
+        return 0
+    }
+    return 1
+}
+
+fn sfta_or(s: str, fb: str) -> str {
+    let t = str_trim(s)
+    if t == "" {
+        return fb
+    }
+    return t
+}
+
+fn sfta_roman(raw: str) -> i64 {
+    let mut t = str_trim(raw)
+    let mut out = ""
+    let mut i: i64 = 0
+    while i < len(t) {
+        let c = char_at(t, i)
+        let mut x = c
+        if c >= 97 && c <= 122 {
+            x = c - 32
+        }
+        out = concat(out, chr(x))
+        i = i + 1
+    }
+    t = out
+    if t == "I" { return 1 }
+    if t == "II" { return 2 }
+    if t == "III" { return 3 }
+    if t == "IV" { return 4 }
+    if t == "V" { return 5 }
+    if t == "VI" { return 6 }
+    if t == "VII" { return 7 }
+    if len(t) == 1 {
+        let c = char_at(t, 0)
+        if c >= 48 && c <= 55 {
+            return c - 48
+        }
+    }
+    return 0
+}
+
+fn sfta_tax_category(raw: str) -> i64 {
+    return sfta_roman(raw)
+}
+
+fn sfta_depreciable(life: str, rate: str, tax_rate: str) -> i64 {
+    if sfta_nz(life) == 1 || sfta_nz(rate) == 1 || sfta_nz(tax_rate) == 1 {
+        return 1
+    }
+    return 0
+}
+
+fn sfta_address() -> str {
+    let mut out = ""
+    out = concat(out, xml_open("nsSAFT:PostalAddress", xml_attrs_new()))
+    out = concat(out, sfta_text("nsSAFT:City", ""))
+    out = concat(out, sfta_text("nsSAFT:Country", "BG"))
+    out = concat(out, xml_close("nsSAFT:PostalAddress"))
+    return out
+}
+
+fn sfta_valuation(cost: str, acc: str, life: str, method: str, rate: str) -> str {
+    let book = sfta_sub(cost, acc)
+    let mut out = ""
+    out = concat(out, xml_open("nsSAFT:ValuationSAP", xml_attrs_new()))
+    out = concat(out, sfta_text("nsSAFT:ValuationClass", "Счетоводен"))
+    out = concat(out, sfta_money("nsSAFT:AcquisitionAndProductionCostsBegin", cost))
+    out = concat(out, sfta_money("nsSAFT:AcquisitionAndProductionCostsEnd", cost))
+    out = concat(out, sfta_money("nsSAFT:InvestmentSupport", "0"))
+    out = concat(out, sfta_text("nsSAFT:AssetLifeMonth", sfta_or(life, "0")))
+    out = concat(out, sfta_money("nsSAFT:AssetAddition", "0"))
+    out = concat(out, sfta_money("nsSAFT:Transfers", "0"))
+    out = concat(out, sfta_money("nsSAFT:AssetDisposal", "0"))
+    out = concat(out, sfta_money("nsSAFT:BookValueBegin", book))
+    out = concat(out, sfta_text("nsSAFT:DepreciationMethod", sfta_clip(sfta_or(method, "linear"), 35)))
+    out = concat(out, sfta_text("nsSAFT:DepreciationPercentage", sfta_or(rate, "0")))
+    out = concat(out, sfta_money("nsSAFT:DepreciationForPeriod", "0"))
+    out = concat(out, sfta_money("nsSAFT:AppreciationForPeriod", "0"))
+    out = concat(out, xml_open("nsSAFT:ExtraordinaryDepreciationsForPeriod", xml_attrs_new()))
+    out = concat(out, xml_open("nsSAFT:ExtraordinaryDepreciationForPeriod", xml_attrs_new()))
+    out = concat(out, sfta_text("nsSAFT:ExtraordinaryDepreciationMethod", "0"))
+    out = concat(out, sfta_money("nsSAFT:ExtraordinaryDepreciationAmountForPeriod", "0"))
+    out = concat(out, xml_close("nsSAFT:ExtraordinaryDepreciationForPeriod"))
+    out = concat(out, xml_close("nsSAFT:ExtraordinaryDepreciationsForPeriod"))
+    out = concat(out, sfta_money("nsSAFT:AccumulatedDepreciation", acc))
+    out = concat(out, sfta_money("nsSAFT:BookValueEnd", book))
+    out = concat(out, xml_close("nsSAFT:ValuationSAP"))
+    return out
+}
+
+fn sfta_dap(cat: i64, cost: str, tax_acc: str, tax_rate: str) -> str {
+    let mut c = "0"
+    let mut a = "0"
+    let mut v = "0"
+    let mut rate = "0"
+    if cat > 0 {
+        c = cost
+        a = tax_acc
+        v = sfta_sub(cost, tax_acc)
+        rate = sfta_or(tax_rate, "0")
+    }
+    let mut out = ""
+    out = concat(out, xml_open("nsSAFT:ValuationDAP", xml_attrs_new()))
+    out = concat(out, sfta_text("nsSAFT:ValuationClass", "Данъчен"))
+    out = concat(out, sfta_text("nsSAFT:CategoryTaxDepreciable", int_to_str(cat)))
+    out = concat(out, sfta_money("nsSAFT:TaxDepreciableValue", c))
+    out = concat(out, sfta_money("nsSAFT:AccruedTaxDepreciation", a))
+    out = concat(out, sfta_money("nsSAFT:TaxValueAsset", v))
+    out = concat(out, sfta_text("nsSAFT:AnnualTaxDepreciationRate", rate))
+    out = concat(out, sfta_text("nsSAFT:MonthChangeAssetValue", "0"))
+    out = concat(out, sfta_text("nsSAFT:MonthSuspensionResumptionAccrual", "0"))
+    out = concat(out, sfta_text("nsSAFT:MonthWriteOffAccounting", "0"))
+    out = concat(out, sfta_text("nsSAFT:MonthWriteOffTax", "0"))
+    out = concat(out, sfta_text("nsSAFT:NumberMonthsDepreciationDuring", "0"))
+    out = concat(out, sfta_money("nsSAFT:DepreciationForPeriod", "0"))
+    out = concat(out, sfta_money("nsSAFT:AccumulatedDepreciation", a))
+    out = concat(out, sfta_money("nsSAFT:TaxValueEndPeriod", v))
+    out = concat(out, xml_close("nsSAFT:ValuationDAP"))
+    return out
+}
+
+fn sfta_non_depreciable(cost: str, acc: str) -> str {
+    let book = sfta_sub(cost, acc)
+    let mut out = ""
+    out = concat(out, xml_open("nsSAFT:NonDepreciableAssetDetails", xml_attrs_new()))
+    out = concat(out, sfta_money("nsSAFT:NDAAcquisitionAndProductionCostsBegin", cost))
+    out = concat(out, sfta_money("nsSAFT:NDAAcquisitionAndProductionCostsEnd", cost))
+    out = concat(out, sfta_money("nsSAFT:NDAInvestmentSupport", "0"))
+    out = concat(out, sfta_money("nsSAFT:NDABookValueBegin", book))
+    out = concat(out, sfta_money("nsSAFT:RevaluationForPeriod", "0"))
+    out = concat(out, sfta_money("nsSAFT:NDABookValueEnd", book))
+    out = concat(out, xml_close("nsSAFT:NonDepreciableAssetDetails"))
+    return out
+}
+
+fn sfta_asset_tx(asset_id: str, day: str, cost: str) -> str {
+    let id = sfta_clip(concat("ACQ-", asset_id), 70)
+    let mut out = ""
+    out = concat(out, xml_open("nsSAFT:AssetTransaction", xml_attrs_new()))
+    out = concat(out, sfta_text("nsSAFT:AssetTransactionID", id))
+    out = concat(out, sfta_text("nsSAFT:AssetID", asset_id))
+    out = concat(out, sfta_text("nsSAFT:AssetTransactionType", "10"))
+    out = concat(out, sfta_text("nsSAFT:Description", "Придобиване"))
+    out = concat(out, sfta_text("nsSAFT:AssetTransactionDate", day))
+    out = concat(out, sfta_text("nsSAFT:TransactionID", id))
+    out = concat(out, xml_open("nsSAFT:AssetTransactionValuations", xml_attrs_new()))
+    out = concat(out, xml_open("nsSAFT:AssetTransactionValuation", xml_attrs_new()))
+    out = concat(out, sfta_money("nsSAFT:AcquisitionAndProductionCostsOnTransaction", cost))
+    out = concat(out, sfta_money("nsSAFT:BookValueOnTransaction", cost))
+    out = concat(out, sfta_money("nsSAFT:AssetTransactionAmount", cost))
+    out = concat(out, xml_close("nsSAFT:AssetTransactionValuation"))
+    out = concat(out, xml_close("nsSAFT:AssetTransactionValuations"))
+    out = concat(out, xml_close("nsSAFT:AssetTransaction"))
+    return out
+}
+
+fn sft_annual_xml(db: OrmDb, year: i64, company_id: i64) -> SftAnnual !IO !Net {
+    let fq = fa_all_co(db, company_id)?
+    if orm_ok_q(fq) == 0 {
+        return SftAnnual { ok: 0, err: orm_err_q(fq), db: orm_db_q(fq), xml: "" }
+    }
+    let cq = fac_all(orm_db_q(fq))?
+    if orm_ok_q(cq) == 0 {
+        return SftAnnual { ok: 0, err: orm_err_q(cq), db: orm_db_q(cq), xml: "" }
+    }
+    let cats: Map<str, str> = map_new()
+    let mut ci: i64 = 0
+    while ci < orm_nrows(cq) {
+        map_set(cats, int_to_str(orm_cell_by_i64(cq, ci, "id")), orm_cell_by(cq, ci, "cita_category"))
+        ci = ci + 1
+    }
+    let y = int_to_str(year)
+    let mut assets = ""
+    let mut tx = ""
+    let mut n: i64 = 0
+    let mut i: i64 = 0
+    while i < orm_nrows(fq) {
+        let raw = orm_cell_by(fq, i, "acquisition_date")
+        if len(raw) >= 10 {
+            let day = substr(raw, 0, 10)
+            let mut asset_id = sfta_clip(orm_cell_by(fq, i, "inventory_number"), 35)
+            if asset_id == "" {
+                asset_id = concat("FA-", int_to_str(orm_cell_by_i64(fq, i, "id")))
+            }
+            let mut desc = sfta_clip(orm_cell_by(fq, i, "name"), 256)
+            if desc == "" {
+                desc = asset_id
+            }
+            let cost = orm_cell_by(fq, i, "cost")
+            let acc = orm_cell_by(fq, i, "accumulated_depreciation")
+            let tax_acc = orm_cell_by(fq, i, "tax_accumulated_depreciation")
+            let life = orm_cell_by(fq, i, "useful_life_months")
+            let rate = orm_cell_by(fq, i, "accounting_depreciation_rate")
+            let tax_rate = orm_cell_by(fq, i, "tax_depreciation_rate")
+            let method = orm_cell_by(fq, i, "depreciation_method")
+            let raw_start = orm_cell_by(fq, i, "put_into_service_date")
+            let mut known = ""
+            if len(raw_start) >= 10 {
+                known = substr(raw_start, 0, 10)
+            }
+            let mut startup_xml = ""
+            let mut plan_xml = ""
+            if sfta_depreciable(life, rate, tax_rate) == 1 {
+                let mut start = known
+                if start == "" {
+                    start = day
+                }
+                startup_xml = sfta_text("nsSAFT:StartUpDate", start)
+                let cat_id = int_to_str(orm_cell_by_i64(fq, i, "category_id"))
+                let cat = sfta_tax_category(map_get(cats, cat_id))
+                plan_xml = concat(xml_open("nsSAFT:Valuations", xml_attrs_new()), concat(sfta_valuation(cost, acc, life, method, rate), concat(sfta_dap(cat, cost, tax_acc, tax_rate), xml_close("nsSAFT:Valuations"))))
+            } else {
+                startup_xml = sfta_opt("nsSAFT:StartUpDate", known)
+                plan_xml = sfta_non_depreciable(cost, acc)
+            }
+            let mut block = ""
+            block = concat(block, xml_open("nsSAFT:Asset", xml_attrs_new()))
+            block = concat(block, sfta_text("nsSAFT:AssetID", asset_id))
+            block = concat(block, sfta_text("nsSAFT:AccountID", "204"))
+            block = concat(block, sfta_text("nsSAFT:Description", desc))
+            block = concat(block, xml_open("nsSAFT:AssetSupplier", xml_attrs_new()))
+            block = concat(block, sfta_text("nsSAFT:SupplierName", "Неизвестен"))
+            block = concat(block, sfta_text("nsSAFT:SupplierID", "0"))
+            block = concat(block, sfta_address())
+            block = concat(block, xml_close("nsSAFT:AssetSupplier"))
+            block = concat(block, sfta_text("nsSAFT:DateOfAcquisition", day))
+            block = concat(block, startup_xml)
+            block = concat(block, plan_xml)
+            block = concat(block, xml_close("nsSAFT:Asset"))
+            assets = concat(assets, block)
+            if substr(day, 0, 4) == y {
+                n = n + 1
+                tx = concat(tx, sfta_asset_tx(asset_id, day, cost))
+            }
+        }
+        i = i + 1
+    }
+    let mut xml = ""
+    xml = concat(xml, xml_open("nsSAFT:MasterFilesAnnual", xml_attrs_new()))
+    xml = concat(xml, xml_open("nsSAFT:Assets", xml_attrs_new()))
+    xml = concat(xml, assets)
+    xml = concat(xml, xml_close("nsSAFT:Assets"))
+    xml = concat(xml, xml_close("nsSAFT:MasterFilesAnnual"))
+    xml = concat(xml, xml_open("nsSAFT:SourceDocumentsAnnual", xml_attrs_new()))
+    if tx != "" {
+        xml = concat(xml, xml_open("nsSAFT:AssetTransactions", xml_attrs_new()))
+        xml = concat(xml, sfta_text("nsSAFT:NumberOfAssetTransactions", int_to_str(n)))
+        xml = concat(xml, tx)
+        xml = concat(xml, xml_close("nsSAFT:AssetTransactions"))
+    }
+    xml = concat(xml, xml_close("nsSAFT:SourceDocumentsAnnual"))
+    return SftAnnual { ok: 1, err: "", db: orm_db_q(fq), xml: xml }
+}

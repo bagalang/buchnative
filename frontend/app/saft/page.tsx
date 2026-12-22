@@ -1,6 +1,7 @@
 "use client";
 
-// SAF-T BG експорт — изтегляне на XML за периода (месечен/при поискване/годишен).
+// SAF-T BG експорт — режимът определя периода: месечен → месец,
+// годишен → година, при поискване → дати от-до за материалните запаси.
 
 import { useState } from "react";
 import Link from "next/link";
@@ -8,21 +9,47 @@ import { API_BASE, getToken } from "../../lib/api";
 import { useI18n } from "../../components/I18nProvider";
 import { RequireAuth } from "../../components/RequireAuth";
 
+const MODES = ["monthly", "annual", "ondemand"] as const;
+
+function today() {
+  return new Date().toISOString().slice(0, 10);
+}
+
 function SaftInner() {
   const { t } = useI18n();
-  const [period, setPeriod] = useState("");
   const [mode, setMode] = useState("monthly");
+  const [month, setMonth] = useState(today().slice(0, 7));
+  const [year, setYear] = useState(today().slice(0, 4));
+  const [from, setFrom] = useState(`${today().slice(0, 7)}-01`);
+  const [to, setTo] = useState(today());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [valBusy, setValBusy] = useState(false);
+  const [validation, setValidation] = useState<null | {
+    valid: boolean;
+    errors: { code: string; message: string }[];
+    warnings: { code: string; message: string }[];
+    counts: Record<string, number>;
+  }>(null);
+
+  const period =
+    mode === "annual" ? `${year}-01-01` : mode === "monthly" ? `${month}-01` : `${to.slice(0, 7)}-01`;
+  const ready =
+    mode === "annual"
+      ? /^\d{4}$/.test(year)
+      : mode === "monthly"
+        ? Boolean(month)
+        : Boolean(from && to && from <= to);
 
   const handleDownload = async () => {
-    if (!period) return;
+    if (!ready) return;
     setBusy(true);
     setError("");
     try {
       const token = getToken();
+      const range = mode === "ondemand" ? `&date_from=${from}&date_to=${to}` : "";
       const res = await fetch(
-        `${API_BASE}/v1/saft/export?period=${encodeURIComponent(period)}&mode=${mode}`,
+        `${API_BASE}/v1/saft/export?period=${encodeURIComponent(period)}&mode=${mode}${range}`,
         { headers: token ? { Authorization: `Bearer ${token}` } : {} }
       );
       if (!res.ok) {
@@ -45,6 +72,30 @@ function SaftInner() {
     }
   };
 
+  const handleValidate = async () => {
+    if (!ready) return;
+    setValBusy(true);
+    setError("");
+    try {
+      const token = getToken();
+      const range = mode === "ondemand" ? `&date_from=${from}&date_to=${to}` : "";
+      const res = await fetch(
+        `${API_BASE}/v1/saft/preview?period=${encodeURIComponent(period)}&mode=${mode}${range}`,
+        { headers: token ? { Authorization: `Bearer ${token}` } : {} }
+      );
+      if (!res.ok) {
+        setError(await res.text() || String(res.status));
+        return;
+      }
+      const data = await res.json();
+      setValidation(data.validation);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setValBusy(false);
+    }
+  };
+
   return (
     <div>
       <div className="page-head">
@@ -57,37 +108,157 @@ function SaftInner() {
         <Link href="/saft-movement-mappings">{t("saft.link.mappings")}</Link>
       </p>
 
+      <div className="card content" style={{ marginBottom: 12 }}>
+        <h2 className="invoice-section-title">{t("saft.mode")}</h2>
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+            gap: 12,
+          }}
+        >
+          {MODES.map((m) => (
+            <button
+              key={m}
+              type="button"
+              className={mode === m ? "btn btn-primary" : "btn"}
+              style={{
+                padding: "14px 16px",
+                height: "auto",
+                display: "block",
+                textAlign: "left",
+                whiteSpace: "normal",
+              }}
+              onClick={() => setMode(m)}
+            >
+              <span style={{ display: "block", fontWeight: 600 }}>
+                {t(`saft.mode.${m}`)}
+              </span>
+              <span
+                style={{
+                  display: "block",
+                  fontSize: 12,
+                  fontWeight: 400,
+                  marginTop: 4,
+                  opacity: 0.85,
+                }}
+              >
+                {t(`saft.mode.${m}_hint`)}
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+
       <div className="card content">
+        <h2 className="invoice-section-title">{t("saft.period")}</h2>
         <div className="form-grid">
-          <div className="field">
-            <label className="label">{t("saft.period")}</label>
-            <input
-              className="input"
-              value={period}
-              onChange={(e) => setPeriod(e.target.value)}
-              placeholder="2026-09-01"
-            />
-          </div>
-          <div className="field">
-            <label className="label">{t("saft.mode")}</label>
-            <select className="select" value={mode} onChange={(e) => setMode(e.target.value)}>
-              <option value="monthly">{t("saft.mode.monthly")}</option>
-              <option value="ondemand">{t("saft.mode.ondemand")}</option>
-              <option value="annual">{t("saft.mode.annual")}</option>
-            </select>
-          </div>
+          {mode === "monthly" && (
+            <div className="field">
+              <label className="label">{t("saft.period.month")}</label>
+              <input
+                className="input"
+                type="month"
+                value={month}
+                onChange={(e) => setMonth(e.target.value)}
+                required
+              />
+            </div>
+          )}
+          {mode === "annual" && (
+            <div className="field">
+              <label className="label">{t("saft.period.year")}</label>
+              <input
+                className="input"
+                type="number"
+                min={2000}
+                max={2100}
+                value={year}
+                onChange={(e) => setYear(e.target.value)}
+                required
+              />
+            </div>
+          )}
+          {mode === "ondemand" && (
+            <>
+              <div className="field">
+                <label className="label">{t("saft.period.from")}</label>
+                <input
+                  className="input"
+                  type="date"
+                  value={from}
+                  onChange={(e) => setFrom(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="field">
+                <label className="label">{t("saft.period.to")}</label>
+                <input
+                  className="input"
+                  type="date"
+                  value={to}
+                  onChange={(e) => setTo(e.target.value)}
+                  required
+                />
+              </div>
+            </>
+          )}
         </div>
         {error && <div className="error-text">{error}</div>}
         <div className="form-actions">
           <button
+            type="button"
+            className="btn"
+            onClick={handleValidate}
+            disabled={valBusy || busy || !ready}
+          >
+            {valBusy ? t("common.loading") : t("saft.validate")}
+          </button>
+          <button
             className="btn btn-primary"
             onClick={handleDownload}
-            disabled={busy || !period}
+            disabled={busy || !ready}
           >
-            {t("saft.download")}
+            {busy ? t("saft.downloading") : t("saft.download")}
           </button>
         </div>
       </div>
+
+      {validation && (
+        <div className="card content" style={{ marginTop: 12 }}>
+          <h2 className="invoice-section-title">
+            {validation.valid ? t("saft.valid") : t("saft.invalid")}
+          </h2>
+          <p className="muted" style={{ margin: "0 0 8px" }}>
+            {Object.entries(validation.counts)
+              .map(([k, v]) => `${k}: ${v}`)
+              .join(" · ")}
+          </p>
+          {validation.errors.length === 0 && validation.warnings.length === 0 && (
+            <div className="content">{t("saft.no_issues")}</div>
+          )}
+          {validation.errors.length > 0 && (
+            <>
+              <h3 style={{ margin: "8px 0" }}>{t("saft.errors")}</h3>
+              {validation.errors.map((e, i) => (
+                <div key={`${e.code}/${i}`} className="error-text">
+                  {e.message}
+                </div>
+              ))}
+            </>
+          )}
+          {validation.warnings.length > 0 && (
+            <>
+              <h3 style={{ margin: "8px 0" }}>{t("saft.warnings")}</h3>
+              {validation.warnings.map((w, i) => (
+                <div key={`${w.code}/${i}`} className="muted">
+                  {w.message}
+                </div>
+              ))}
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }

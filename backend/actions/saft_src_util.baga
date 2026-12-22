@@ -1,0 +1,29 @@
+// actions/saft_src_util.baga — помощни проверки за SAF-T фактурите.
+
+import "std/str/str.baga"
+
+fn sfts_cyr(s: str) -> i64 {
+    let mut i: i64 = 0
+    while i < len(s) {
+        if char_at(s, i) > 127 {
+            return 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn sfts_digits2(s: str) -> i64 {
+    if len(s) != 2 {
+        return 0
+    }
+    let mut i: i64 = 0
+    while i < 2 {
+        let c = char_at(s, i)
+        if c < 48 || c > 57 {
+            return 0
+        }
+        i = i + 1
+    }
+    return 1
+}

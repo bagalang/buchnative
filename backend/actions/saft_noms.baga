@@ -1,5 +1,5 @@
 // actions/saft_noms.baga — GET /v1/saft/nomenclatures?kind=&search=
-// Официални кодове на НАП (SAF-T BG V1.0.1). Без CRUD — каталогът е стандарт.
+// Официални кодове на НАП (SAF-T BG V1.0.3). Без CRUD — каталогът е стандарт.
 
 import "../models/saft_nom.baga"
 import "../models/cn8.baga"

@@ -247,7 +247,7 @@ JSON на екрана (сумите с точка); файлът е XHTML та�
 | CRUD | `/v1/recipes` (BOM: изход + материали + фира) |
 | GET/POST/GET id/DELETE | `/v1/production-orders` (няма PATCH; редовете идват от рецептата) |
 | POST | `/v1/production-orders/{id}/confirm` — изписване + заприход + запис 611 |
-| GET | `/v1/saft/export?period=&mode=monthly\|ondemand\|annual` | схема V1.0.1; подаване от 2028. Месечен: сметкоплан, фактури, плащания. Годишен: активи. При поискване: наличност. Без данни се вижда формата, не тест на числа |
+| GET | `/v1/saft/export?period=&mode=monthly\|ondemand\|annual&date_from=&date_to=` | схема V1.0.3; валидна за подавания от 01.11.2026, включително за стари периоди. Месечен: сметкоплан, фактури, плащания. Годишен: активи (вкл. неамортизируеми). При поискване: наличност и стокови движения за период от-до |
 | GET | `/v1/saft/nomenclatures?kind=&search=` |
 | GET | `/v1/fs/lines?statement=balance\|pl\|cashflow\|equity` |
 | GET/PUT | `/v1/fs/formulas?statement=` / `{statement, line_code, formula}` |

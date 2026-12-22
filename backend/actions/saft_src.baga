@@ -15,6 +15,8 @@ import "vat_fmt.baga"
 import "bagadecimal/src/decimal.baga"
 import "xmlbaga/xml.baga"
 import "utf8_clip.baga"
+import "saft_src_util.baga"
+import "saft_gl.baga"
 import "std/str/str.baga"
 
 struct SftSrc {
@@ -58,32 +60,6 @@ fn sfts_co(row_co: i64, cid: i64) -> i64 {
         return 1
     }
     return 0
-}
-
-fn sfts_cyr(s: str) -> i64 {
-    let mut i: i64 = 0
-    while i < len(s) {
-        if char_at(s, i) > 127 {
-            return 1
-        }
-        i = i + 1
-    }
-    return 0
-}
-
-fn sfts_digits2(s: str) -> i64 {
-    if len(s) != 2 {
-        return 0
-    }
-    let mut i: i64 = 0
-    while i < 2 {
-        let c = char_at(s, i)
-        if c < 48 || c > 57 {
-            return 0
-        }
-        i = i + 1
-    }
-    return 1
 }
 
 fn sfts_amount(name: str, amount: str, currency: str) -> str {
@@ -147,6 +123,14 @@ fn sfts_company(q: OrmQuery, row: i64) -> str {
         out = concat(out, sfts_text("nsSAFT:NameLatin", name))
     }
     out = concat(out, sfts_address(q, row))
+    let vat = sfts_clip(orm_cell_by(q, row, "vat_number"), 35)
+    if vat != "" {
+        out = concat(out, sfts_open("nsSAFT:TaxRegistration"))
+        out = concat(out, sfts_text("nsSAFT:TaxRegistrationNumber", sfts_id(orm_cell_by(q, row, "eik"))))
+        out = concat(out, sfts_text("nsSAFT:TaxType", "100010"))
+        out = concat(out, sfts_text("nsSAFT:TaxNumber", vat))
+        out = concat(out, xml_close("nsSAFT:TaxRegistration"))
+    }
     out = concat(out, sfts_text("nsSAFT:RelatedParty", "N"))
     out = concat(out, xml_close("nsSAFT:CompanyStructure"))
     return out

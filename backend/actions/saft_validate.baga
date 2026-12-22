@@ -1,0 +1,275 @@
+// actions/saft_validate.baga — проверки на генерирания SAF-T XML по
+// BG_SAFT_Schema V1.0.3 (секции, бройки, баланс, годишни категории, ondemand).
+
+import "../models/company.baga"
+import "vat_fmt.baga"
+import "bagadecimal/src/decimal.baga"
+import "fmrbaga/jsonx.baga"
+import "std/str/str.baga"
+
+struct SaftVal {
+    valid: i64,
+    errors: JArr,
+    warnings: JArr,
+    counts: JObj,
+    mode: str
+}
+
+fn sfv_eb(e: JArr, code: str, msg: str) -> JArr {
+    let mut o = jobj_new()
+    o = jobj_str(o, "code", code)
+    o = jobj_str(o, "message", msg)
+    return jarr_obj(e, o)
+}
+
+fn sfv_wb(w: JArr, code: str, msg: str) -> JArr {
+    let mut o = jobj_new()
+    o = jobj_str(o, "code", code)
+    o = jobj_str(o, "message", msg)
+    return jarr_obj(w, o)
+}
+
+fn sfv_count(xml: str, tag: str) -> i64 {
+    let needle = concat("<nsSAFT:", tag)
+    let nl = len(needle)
+    let xl = len(xml)
+    let mut n: i64 = 0
+    let mut pos: i64 = 0
+    while pos >= 0 && pos < xl {
+        let p = str_find_from(xml, needle, pos)
+        if p < 0 {
+            pos = -1
+        } else {
+            let after = p + nl
+            let mut ok = 0
+            if after >= xl {
+                ok = 1
+            } else {
+                let c = char_at(xml, after)
+                if c == 62 || c == 47 || c == 32 {
+                    ok = 1
+                }
+            }
+            if ok == 1 {
+                n = n + 1
+            }
+            pos = p + nl
+        }
+    }
+    return n
+}
+
+fn sfv_text(xml: str, tag: str) -> str {
+    let open = concat(concat("<nsSAFT:", tag), ">")
+    let close = concat(concat("</nsSAFT:", tag), ">")
+    let a = str_find(xml, open)
+    if a < 0 {
+        return ""
+    }
+    let s = a + len(open)
+    let b = str_find_from(xml, close, s)
+    if b < 0 {
+        return ""
+    }
+    return str_trim(substr(xml, s, b))
+}
+
+fn sfv_section(xml: str, tag: str) -> str {
+    let open = concat(concat("<nsSAFT:", tag), ">")
+    let close = concat(concat("</nsSAFT:", tag), ">")
+    let a = str_find(xml, open)
+    if a < 0 {
+        return ""
+    }
+    let s = a + len(open)
+    let b = str_find_from(xml, close, s)
+    if b < 0 {
+        return ""
+    }
+    return substr(xml, s, b)
+}
+
+fn sfv_months_sections(xml: str, errs_in: JArr) -> JArr {
+    let mut errs = errs_in
+    let si = str_find(xml, "<nsSAFT:SourceDocumentsMonthly>")
+    let pi = str_find(xml, "<nsSAFT:Payments>")
+    let pui = str_find(xml, "<nsSAFT:PurchaseInvoices>")
+    if si < 0 || pi < 0 || pui < 0 {
+        return sfv_eb(errs, "source.missing", "липсва задължителна секция в SourceDocumentsMonthly")
+    }
+    if si >= pi || pi >= pui {
+        errs = sfv_eb(errs, "source.order", "секциите SalesInvoices → Payments → PurchaseInvoices са в грешен ред")
+    }
+    let sales_sec = sfv_section(xml, "SalesInvoices")
+    let pay_sec = sfv_section(xml, "Payments")
+    let buy_sec = sfv_section(xml, "PurchaseInvoices")
+    let s_decl = parse_int(sfv_text(sales_sec, "NumberOfEntries"))
+    let s_act = sfv_count(sales_sec, "Invoice")
+    if s_decl != s_act {
+        errs = sfv_eb(errs, "source.SalesInvoices.count", concat(concat("SalesInvoices: NumberOfEntries = ", int_to_str(s_decl)), concat(", а записите са ", int_to_str(s_act))))
+    }
+    if s_act == 0 {
+        errs = sfv_eb(errs, "source.SalesInvoices.empty", "SalesInvoices е празна — XSD изисква поне един запис")
+    }
+    let p_decl = parse_int(sfv_text(pay_sec, "NumberOfEntries"))
+    let p_act = sfv_count(pay_sec, "Payment")
+    if p_decl != p_act {
+        errs = sfv_eb(errs, "source.Payments.count", concat(concat("Payments: NumberOfEntries = ", int_to_str(p_decl)), concat(", а записите са ", int_to_str(p_act))))
+    }
+    if p_act == 0 {
+        errs = sfv_eb(errs, "source.Payments.empty", "Payments е празна — XSD изисква поне един запис")
+    }
+    let b_decl = parse_int(sfv_text(buy_sec, "NumberOfEntries"))
+    let b_act = sfv_count(buy_sec, "Invoice")
+    if b_decl != b_act {
+        errs = sfv_eb(errs, "source.PurchaseInvoices.count", concat(concat("PurchaseInvoices: NumberOfEntries = ", int_to_str(b_decl)), concat(", а записите са ", int_to_str(b_act))))
+    }
+    if b_act == 0 {
+        errs = sfv_eb(errs, "source.PurchaseInvoices.empty", "PurchaseInvoices е празна — XSD изисква поне един запис")
+    }
+    return errs
+}
+
+fn sfv_ledger(xml: str, errs_in: JArr) -> JArr {
+    let mut errs = errs_in
+    if str_find(xml, "<nsSAFT:GeneralLedgerEntries>") < 0 {
+        return sfv_eb(errs, "ledger.entries", "липсва GeneralLedgerEntries (задължителна за месечен файл)")
+    }
+    let ge = sfv_section(xml, "GeneralLedgerEntries")
+    let decl = parse_int(sfv_text(ge, "NumberOfEntries"))
+    let act = sfv_count(ge, "Transaction")
+    if decl != act {
+        errs = sfv_eb(errs, "ledger.count", concat(concat("GeneralLedgerEntries: NumberOfEntries = ", int_to_str(decl)), concat(", а транзакциите са ", int_to_str(act))))
+    }
+    let td = vat_parse_amt(sfv_text(ge, "TotalDebit"))
+    let tc = vat_parse_amt(sfv_text(ge, "TotalCredit"))
+    let diff = dec_sub(td, tc)
+    let mut absd = dec_zero()
+    if diff.ok == 1 {
+        absd = diff.value
+        if dec_is_negative(absd) == 1 {
+            absd = dec_abs(absd)
+        }
+    }
+    let lim = vat_parse_amt("0.005")
+    if dec_gt(absd, lim) == 1 {
+        let mut a = sfv_text(ge, "TotalDebit")
+        if a == "" { a = "0" }
+        let mut b = sfv_text(ge, "TotalCredit")
+        if b == "" { b = "0" }
+        errs = sfv_eb(errs, "ledger.balance", concat(concat("GeneralLedgerEntries не е балансиран: дебит ", a), concat(" ≠ кредит ", b)))
+    }
+    return errs
+}
+
+fn sfv_category_bad(val: str) -> i64 {
+    let t = str_trim(val)
+    if t == "0" || t == "1" || t == "2" || t == "3" || t == "4" || t == "5" || t == "6" || t == "7" {
+        return 0
+    }
+    return 1
+}
+
+fn sfv_annual(xml: str, errs_in: JArr) -> JArr {
+    let mut errs = errs_in
+    if str_find(xml, "<nsSAFT:MasterFilesAnnual>") < 0 {
+        errs = sfv_eb(errs, "master.annual", "липсва MasterFilesAnnual")
+    }
+    if str_find(xml, "<nsSAFT:SourceDocumentsAnnual>") < 0 {
+        errs = sfv_eb(errs, "annual.missing", "липсва SourceDocumentsAnnual")
+    } else {
+        let src = sfv_section(xml, "SourceDocumentsAnnual")
+        if sfv_count(src, "AssetTransaction") == 0 {
+            errs = sfv_eb(errs, "annual.transactions.empty", "SourceDocumentsAnnual е празна — липсват движения по активи")
+        }
+    }
+    // проверка на всички CategoryTaxDepreciable стойности
+    let needle = "<nsSAFT:CategoryTaxDepreciable>"
+    let mut pos = 0
+    let xl = len(xml)
+    while pos < xl {
+        let p = str_find_from(xml, needle, pos)
+        if p < 0 {
+            pos = xl
+        } else {
+            let s = p + len(needle)
+            let e = str_find_from(xml, "</nsSAFT:CategoryTaxDepreciable>", s)
+            if e < 0 {
+                pos = xl
+            } else {
+                let raw = substr(xml, s, e)
+                if sfv_category_bad(raw) == 1 {
+                    errs = sfv_eb(errs, "annual.category", concat(concat("CategoryTaxDepreciable трябва да е цяло число 0–7 (получено „", raw), "“)"))
+                }
+                pos = e + 1
+            }
+        }
+    }
+    return errs
+}
+
+fn sfv_ondemand(xml: str, errs_in: JArr) -> JArr {
+    let mut errs = errs_in
+    if str_find(xml, "<nsSAFT:MasterFilesOnDemand>") < 0 {
+        errs = sfv_eb(errs, "master.ondemand", "липсва MasterFilesOnDemand")
+    }
+    if str_find(xml, "<nsSAFT:SourceDocumentsOnDemand>") < 0 {
+        errs = sfv_eb(errs, "ondemand.missing", "липсва SourceDocumentsOnDemand")
+    } else {
+        let src = sfv_section(xml, "SourceDocumentsOnDemand")
+        if sfv_count(src, "StockMovement") == 0 {
+            errs = sfv_eb(errs, "ondemand.moves.empty", "SourceDocumentsOnDemand е празна — липсват движения на стоки")
+        }
+    }
+    return errs
+}
+
+fn saft_validate_xml(xml: str, mode: str) -> SaftVal {
+    let mut errs = jarr_new()
+    let mut warns = jarr_new()
+    // Заглавка: задължителни незаети полета
+    if sfv_text(xml, "AuditFileVersion") == "" { errs = sfv_eb(errs, "header.AuditFileVersion", "липсва или е празно поле AuditFileVersion") }
+    if sfv_text(xml, "AuditFileCountry") == "" { errs = sfv_eb(errs, "header.AuditFileCountry", "липсва или е празно поле AuditFileCountry") }
+    if sfv_text(xml, "AuditFileDateCreated") == "" { errs = sfv_eb(errs, "header.AuditFileDateCreated", "липсва или е празно поле AuditFileDateCreated") }
+    if sfv_text(xml, "SoftwareCompanyName") == "" { errs = sfv_eb(errs, "header.SoftwareCompanyName", "липсва или е празно поле SoftwareCompanyName") }
+    if sfv_text(xml, "SoftwareID") == "" { errs = sfv_eb(errs, "header.SoftwareID", "липсва или е празно поле SoftwareID") }
+    if sfv_text(xml, "DefaultCurrencyCode") == "" { errs = sfv_eb(errs, "header.DefaultCurrencyCode", "липсва или е празно поле DefaultCurrencyCode") }
+    if mode == "monthly" {
+        if sfv_count(xml, "Account") == 0 {
+            errs = sfv_eb(errs, "master.accounts", "GeneralLedgerAccounts е празен — липсват сметки")
+        }
+        if sfv_count(xml, "Customer") == 0 && sfv_count(xml, "Supplier") == 0 {
+            warns = sfv_wb(warns, "master.parties", "няма контрагенти (Customers/Suppliers) в MasterFiles")
+        }
+        errs = sfv_months_sections(xml, errs)
+        errs = sfv_ledger(xml, errs)
+    }
+    if mode == "annual" {
+        errs = sfv_annual(xml, errs)
+        if sfv_count(xml, "Asset") == 0 {
+            warns = sfv_wb(warns, "annual.assets", "няма активи (Assets) в годишния файл")
+        }
+    }
+    if mode == "ondemand" {
+        errs = sfv_ondemand(xml, errs)
+    }
+    if str_find(xml, "<nsSAFT:AuditFileRegion>") < 0 {
+        warns = sfv_wb(warns, "company.region", "областта на фирмата е непозната (без AuditFileRegion)")
+    }
+    if str_find(xml, "<nsSAFT:ContactPerson>") < 0 {
+        warns = sfv_wb(warns, "company.mol", "липсва МОЛ (контактно лице)")
+    }
+    let mut counts = jobj_new()
+    counts = jobj_i64(counts, "accounts", sfv_count(xml, "Account"))
+    counts = jobj_i64(counts, "customers", sfv_count(xml, "Customer"))
+    counts = jobj_i64(counts, "suppliers", sfv_count(xml, "Supplier"))
+    counts = jobj_i64(counts, "sales_invoices", sfv_count(sfv_section(xml, "SalesInvoices"), "Invoice"))
+    counts = jobj_i64(counts, "purchase_invoices", sfv_count(sfv_section(xml, "PurchaseInvoices"), "Invoice"))
+    counts = jobj_i64(counts, "payments", sfv_count(sfv_section(xml, "Payments"), "Payment"))
+    counts = jobj_i64(counts, "transactions", sfv_count(xml, "Transaction"))
+    let mut valid: i64 = 1
+    if vec_len(errs.items) > 0 {
+        valid = 0
+    }
+    return SaftVal { valid: valid, errors: errs, warnings: warns, counts: counts, mode: mode }
+}
